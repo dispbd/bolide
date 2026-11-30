@@ -3,7 +3,7 @@ import { isQuery, type AnyShape, type Where } from '../shape.ts'
 import type { AnyTable } from '../table.ts'
 
 type Def = ColumnDef & { sqlName: string }
-const q = (id: string) => `"${id}"`
+const q = (id: string) => `"${id.replaceAll('"', '""')}"`
 
 export interface WhereSql {
   /** SQL with `$1`, `$2`... placeholders, or `''` for every row. */

@@ -91,6 +91,8 @@ const PROTOCOL = ['offset', 'handle', 'live', 'cursor', 'live_sse', 'log', 'repl
 export interface ElectricOptions {
   /** Electric's base URL, e.g. `http://localhost:3000`. */
   url: string
+  /** The Postgres schema of the tables, when it isn't `public` (Electric doesn't follow the app's search_path). */
+  schema?: string
   /** Electric Cloud's source id and secret, sent as query params; keep them on the server. */
   sourceId?: string
   secret?: string
@@ -110,7 +112,7 @@ export function electric(options: ElectricOptions): SyncSource {
         const v = protocol.get(p)
         if (v !== null) url.searchParams.set(p, v)
       }
-      url.searchParams.set('table', table)
+      url.searchParams.set('table', options.schema ? `${q(options.schema)}.${q(table)}` : table)
       url.searchParams.set('columns', columns.map(q).join(','))
       if (where.sql) {
         url.searchParams.set('where', where.sql)

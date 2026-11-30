@@ -144,7 +144,7 @@ import { dataModule, electric } from '@bolide/data/server'
 dataModule({ sql, tables, mutators, shapes: [myTodos, directory], sync: electric({ url: process.env.ELECTRIC_URL! }), userId: CurrentUserId })
 ```
 
-`GET /api/data/shape/todos.mine` proxies the [Electric](https://electric-sql.com) shape protocol. Only Electric's own protocol params (`offset`, `handle`, `live`, `cursor`...) pass through from the browser. Cache headers become `private` with `Vary: cookie, authorization`, because the rows depend on who asks. For Electric Cloud, pass `sourceId` and `secret`; they stay on the server.
+`GET /api/data/shape/todos.mine` proxies the [Electric](https://electric-sql.com) shape protocol. Only Electric's own protocol params (`offset`, `handle`, `live`, `cursor`...) pass through from the browser. Cache headers become `private` with `Vary: cookie, authorization`, because the rows depend on who asks. For Electric Cloud, pass `sourceId` and `secret`; they stay on the server. Tables outside `public` need `schema: 'app'`, since Electric doesn't follow the app's `search_path`.
 
 ### Without Electric: logical replication
 

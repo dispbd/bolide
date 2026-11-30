@@ -80,6 +80,10 @@ describe('shapes', () => {
     assert.equal(res.headers.get('cache-control'), 'private, max-age=60')
     assert.equal(res.headers.get('electric-handle'), 'h1')
     assert.equal(res.headers.get('content-length'), null)
+
+    const inSchema = electric({ url: 'http://electric:3000', schema: 'app', fetch: async (u) => ((asked = new URL(String(u))), Response.json([])) })
+    await inSchema.fetchShape({ table: 'todos', columns: ['id'], where: whereSql(todos, {}), protocol: new URLSearchParams('offset=-1'), signal: AbortSignal.timeout(1000) })
+    assert.equal(asked!.searchParams.get('table'), '"app"."todos"', 'a table outside public is named with its schema')
   })
 
   test('the shape route applies the read rule for the current user', async () => {

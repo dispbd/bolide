@@ -12,15 +12,17 @@ Shapes reach the browser through the app's own route (`GET /api/data/shape/:name
 
 ## Measurements
 
-`npm run bench:sync` on one 4-core machine, Postgres 16 and the app on the same host, 8 writers inserting one row per transaction, 100 live clients on 10 shapes. Electric wasn't measured: it needs Docker, which this environment lacks.
+`npm run bench:sync` on one 4-core machine, Postgres 16 and the app on the same host, 8 writers inserting one row per transaction, 100 live clients on 10 shapes. Electric (latest image, in Docker on the same host, `ELECTRIC_URL` set) was measured through `electric()`, so its numbers include the app's proxy hop. Runs vary by about 10–20 %, the baseline most of all.
 
 | Source | Commit → client (p50 / p95) | Commit → all 10 clients of a shape (p50 / p95) | Inserts/s, 1 client | Inserts/s, 100 clients |
 |---|---|---|---|---|
-| postgresSync | 0.5 ms / 1.1 ms | 13.5 ms / 23.5 ms | 2738 | 1190 |
-| replicationSync | 0.6 ms / 1.0 ms | 2.8 ms / 5.4 ms | 6319 | 1651 |
-| (no sync) | | | 10488 | |
+| postgresSync | 0.4 ms / 0.9 ms | 15.1 ms / 26.6 ms | 2903 | 1198 |
+| replicationSync | 0.6 ms / 0.9 ms | 2.4 ms / 5.0 ms | 6606 | 1929 |
+| electric | 1.3 ms / 2.8 ms | 6.6 ms / 12.4 ms | 9968 | 1747 |
+| (no sync) | | | 8284 | |
 
-- Both are fast enough that the network decides latency.
+- All three are fast enough that the network decides latency. Electric is a little slower here because every request goes through the app to Electric and back.
+- Electric costs writers nothing beyond the WAL (it runs in its own process), so with one client it matches the baseline; with 100 clients it and the app share the same cores, like `replicationSync`.
 - `postgresSync` costs writers the most: its trigger takes a lock that serialises writes to synced tables, so it stays at a quarter of the baseline. `replicationSync` costs writers only the WAL decoding and `REPLICA IDENTITY FULL`.
 - With many clients the app process becomes the limit for both: with 100 clients, `replicationSync` answers about 16 000 long-polls a second (each insert reaches 10 clients) while Postgres takes the writes on the same cores. Clients of the same shape share one evaluation of the shape's rule, which keeps fan-out cheap.
 

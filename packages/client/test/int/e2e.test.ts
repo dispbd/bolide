@@ -20,6 +20,7 @@ import {
 import {
   dataModule,
   devSyncSql,
+  electric,
   postgresSync,
   replicationSync,
   schemaSql,
@@ -72,8 +73,9 @@ const UserId = defineService({
   factory: ({ request }) => request.headers.get("x-user") ?? undefined,
 });
 
-// The same loop on both Postgres-only sources.
-for (const source of ["postgresSync", "replicationSync"] as const)
+// The same loop on each source; Electric only when ELECTRIC_URL points at a running one (`npm run db:up`).
+const electricUrl = process.env.ELECTRIC_URL;
+for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : [])] as const)
 describe(`end to end on Postgres (${source})`, () => {
   const schema = `bolide_e2e_${source.toLowerCase()}_${process.pid}`;
   const slot = `bolide_e2e_${process.pid}`;
@@ -101,7 +103,9 @@ describe(`end to end on Postgres (${source})`, () => {
           sync:
             source === "postgresSync"
               ? postgresSync(sql, { longPoll: 2000 })
-              : replicationSync(sql, { url, slot, publication: slot, longPoll: 2000 }),
+              : source === "electric"
+                ? electric({ url: electricUrl!, schema })
+                : replicationSync(sql, { url, slot, publication: slot, longPoll: 2000 }),
           userId: UserId,
         }),
       ],

@@ -39,7 +39,7 @@ Plan: [plan.md](plan.md).
 
 ## 4. Measure and document
 
-- `npm run bench:sync` (`packages/data/bench/sync.ts`) measures commit-to-client latency, fan-out to the clients of a shape, and inserts per second with 1 and 100 clients, for `postgresSync` and `replicationSync`. Results and the choice between sources: [ADR 0002](../adr/0002-sync-sources.md). Electric wasn't measured (no Docker here).
+- `npm run bench:sync` (`packages/data/bench/sync.ts`) measures commit-to-client latency, fan-out to the clients of a shape, and inserts per second with 1 and 100 clients, for `postgresSync`, `replicationSync` and, with `ELECTRIC_URL`, `electric()`. Results and the choice between sources: [ADR 0002](../adr/0002-sync-sources.md). The client's end-to-end test also runs against a live Electric when `ELECTRIC_URL` is set.
 - The bench showed live clients of one shape running the same rule query each; `replicationSync` now shares one evaluation per shape and batch.
 - The todos example has lists shared by link: `lists`, `members` and `todos` tables, rules with `query()`, join and leave mutators whose membership checks run on the server only. It uses `replicationSync` when Postgres has `wal_level=logical` and `postgresSync` otherwise; the Electric profile is gone from its `docker-compose.yml`, since Electric can't follow these rules. Its migration was rewritten rather than extended, as the example isn't published yet.
 - The example now ends its connection pool on SIGTERM; before, the process stayed alive after the app closed.

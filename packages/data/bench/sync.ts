@@ -1,10 +1,10 @@
 // Compares the Postgres-only sync sources: how fast a change reaches a live client, how many clients one
 // change fans out to, and what each source costs writers. Run: `npm run bench:sync` (needs DATABASE_URL with
-// wal_level=logical). Electric isn't here: it needs Docker; see docs/adr/0002-sync-sources.md.
+// wal_level=logical). With ELECTRIC_URL (a running Electric on the same database, `npm run db:up`), Electric too.
 import { performance } from 'node:perf_hooks'
 import postgres from 'postgres'
 import { defineShape, defineTable, t } from '../src/index.ts'
-import { postgresSync, replicationSync, schemaSql, shapeColumns, whereSql, type SyncSource } from '../src/server/index.ts'
+import { electric, postgresSync, replicationSync, schemaSql, shapeColumns, whereSql, type SyncSource } from '../src/server/index.ts'
 
 const url = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:54321/bolide'
 const N = Number(process.env.N ?? 200)
@@ -45,21 +45,23 @@ function liveClient(sync: SyncSource, owner: string, seen: Map<string, number>, 
       handle = res.headers.get('electric-handle')!
       offset = res.headers.get('electric-offset')!
       const now = performance.now()
-      for (const m of (await res.json()) as { value?: { title: string } }[]) if (m.value && !seen.has(m.value.title)) seen.set(m.value.title, now)
+      const messages = (await res.json().catch(() => undefined)) as { value?: { title: string } }[] | undefined
+      if (!messages) break // aborted while reading
+      for (const m of messages) if (m.value && !seen.has(m.value.title)) seen.set(m.value.title, now)
       ready()
     }
   })()
   return loaded
 }
 
-async function run(name: string, make: (sql: postgres.Sql) => SyncSource) {
+async function run(name: string, make: (sql: postgres.Sql, schema: string) => SyncSource) {
   const schema = `bolide_bench_${name.toLowerCase()}_${process.pid}`
   await admin.unsafe(`create schema ${schema}`)
   // Writers and the sync source get their own pools, as the cost to writers is what is measured.
   const sql = postgres(url, { onnotice: () => {}, max: WRITERS, connection: { search_path: schema } })
   const syncSql = postgres(url, { onnotice: () => {}, max: 10, connection: { search_path: schema } })
   await sql.unsafe(schemaSql([items]))
-  const sync = make(syncSql)
+  const sync = make(syncSql, schema)
   await sync.start?.(['items'])
   const stop = new AbortController()
   let id = 0
@@ -142,6 +144,7 @@ const slot = `bolide_bench_${process.pid}`
 const results = [
   await run('postgresSync', (sql) => postgresSync(sql)),
   await run('replicationSync', (sql) => replicationSync(sql, { url, slot, publication: slot })),
+  ...(process.env.ELECTRIC_URL ? [await run('electric', (_sql, schema) => electric({ url: process.env.ELECTRIC_URL!, schema }))] : []),
 ]
 await admin.unsafe(`select pg_drop_replication_slot($1) from pg_replication_slots where slot_name = $1`, [slot])
 await admin.unsafe(`drop publication if exists ${slot}`)

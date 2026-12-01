@@ -35,6 +35,10 @@ type TodoPatch = Patch<typeof todos> // any column but the primary key
 - **Validation:** a table is a [Standard Schema](https://standardschema.dev) for its inserts. It reports bad and unknown columns, and its output is the full row with defaults filled in. `checkPatch(table, value)` checks updates. Generated defaults (`defaultRandom`, `defaultNow`) are computed where the insert runs; for a row created optimistically in the browser, pass the id in yourself so the server stores the same one.
 - **Mistakes fail at definition:** a missing or nullable primary key, two keys mapping to one SQL name, a name that isn't a SQL identifier, a default of the wrong type.
 
+### Positions
+
+For rows in a user's order (cards in a lane), keep a `t.real()` position and place a row with `between(before, after)`: the midpoint of its neighbours, or one past an end. A move writes only the moved row, so two people reordering the same list don't undo each other's moves. A gap halves with each insert into it; after about 50 in the same spot `between` throws a `RangeError`, and the rows need renumbering.
+
 ## SQL and migrations
 
 ```ts

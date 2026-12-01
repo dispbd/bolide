@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkPatch, defineTable, fromSqlRow, snake, t, toSqlRow, withDefaults, type Insert, type Patch, type Row } from '../src/index.ts'
+import { between, checkPatch, defineTable, fromSqlRow, snake, t, toSqlRow, withDefaults, type Insert, type Patch, type Row } from '../src/index.ts'
 import { migrate, readMigrations, schemaSql, type SqlClient } from '../src/server/index.ts'
 
 const users = defineTable('users', {
@@ -164,3 +164,19 @@ void missing
 // @ts-expect-error done is a boolean
 const wrong: Patch<typeof todos> = { done: 'yes' }
 void wrong
+
+describe('between', () => {
+  test('gives a position between neighbours, or past an end', () => {
+    assert.equal(between(undefined, undefined), 1)
+    assert.equal(between(3.5, undefined), 4)
+    assert.equal(between(undefined, 0.25), -1)
+    assert.equal(between(1, 2), 1.5)
+    assert.equal(between(null, 1), 0)
+    assert.throws(() => between(2, 1), /must be smaller/)
+    let hi = 2
+    assert.throws(() => {
+      for (let i = 0; i < 100; i++) hi = between(1, hi)
+    }, /no room left/)
+    assert.ok(hi > 1)
+  })
+})

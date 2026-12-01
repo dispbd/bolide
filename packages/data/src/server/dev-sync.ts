@@ -1,7 +1,7 @@
 import type { AnyTable } from '../table.ts'
 import type { SqlClient } from './migrate.ts'
 import type { SyncSource, WhereSql } from './shapes.ts'
-import { hash, mustRefetch, PAGE, project, q, shapeMessage as message, shapeResponse, upToDate, waiter as wait } from './sync-protocol.ts'
+import { hash, PAGE, project, q, shapeHandle, shapeMessage as message, upToDate, waiter as wait } from './sync-protocol.ts'
 
 const CHANNEL = 'bolide_changes'
 
@@ -131,12 +131,11 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
       const deps = [...new Set((where.deps ?? []).map((d) => d.table))]
       for (const t of [table, ...deps]) await install(t)
       await listen()
-      const handle = `dev-${hash(`${table}|${columns.join(',')}|${where.sql}|${where.params.join('\u0000')}`)}`
-      const json = shapeResponse(handle)
+      const { json, valid, refetch } = shapeHandle(`dev-${hash(`${table}|${columns.join(',')}|${where.sql}|${where.params.join('\u0000')}`)}`, protocol)
       const offsetParam = protocol.get('offset') ?? '-1'
       const live = protocol.get('live') === 'true'
       // A different handle means the shape (or its rule for this user) changed: start over.
-      if (offsetParam !== '-1' && protocol.get('handle') !== handle) return json(mustRefetch, {}, 409)
+      if (!valid) return refetch()
 
       if (offsetParam === '-1') {
         if (Date.now() - lastPrune > 60_000) {
@@ -157,7 +156,7 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
       if (!Number.isSafeInteger(offset) || offset < 0) return json({ message: `bad offset "${offsetParam}"` }, {}, 400)
       const [{ first, seq }] = (await sql.unsafe(`select (select min(id) from bolide_changes)::text as first, (select last_value from bolide_changes_id_seq)::text as seq`)) as [{ first: string | null; seq: string }]
       // Changes after this client's offset were pruned: it must load the shape again.
-      if (offset < Number(seq) - 1 && (first === null ? offset < Number(seq) : offset < Number(first) - 1)) return json(mustRefetch, {}, 409)
+      if (offset < Number(seq) - 1 && (first === null ? offset < Number(seq) : offset < Number(first) - 1)) return refetch()
 
       // Listen before reading, so a change committed between the read and the wait still wakes this request.
       const woken = live ? waiter([table, ...deps], signal) : undefined
@@ -166,16 +165,16 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
       // committed in between can't be skipped.
       const depsChangedFor = (changes: ChangeRow[]) => depsChanged(where, offset, changes.length ? Number(changes[changes.length - 1]!.id) : undefined)
       let changes = await changesAfter(table, where, offset)
-      let refetch = await depsChangedFor(changes)
-      if (!refetch && !changes.length && woken) {
+      let stale = await depsChangedFor(changes)
+      if (!stale && !changes.length && woken) {
         await woken.promise
         if (!signal.aborted) {
           changes = await changesAfter(table, where, offset)
-          refetch = await depsChangedFor(changes)
+          stale = await depsChangedFor(changes)
         }
       }
       woken?.cancel()
-      if (refetch) return json(mustRefetch, {}, 409)
+      if (stale) return refetch()
       const messages: unknown[] = []
       for (const c of changes) {
         if (c.new_in) messages.push(message(table, c.old_in ? 'update' : 'insert', project(c.new!, columns), c.txid))

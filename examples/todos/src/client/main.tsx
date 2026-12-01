@@ -7,8 +7,12 @@ import { createRoot } from 'react-dom/client'
 import { mutators } from '../shared/schema.ts'
 import { App } from './App.tsx'
 
-// The server put this browser's anonymous user id in the page; the client uses it only for optimistic runs.
-const userId = document.querySelector<HTMLMetaElement>('meta[name="user-id"]')?.content
+// This browser's anonymous user (the server sets the cookie on the first visit). The client uses the id only for
+// optimistic runs. Offline, the last one seen will do.
+const userId = await fetch('/api/me')
+  .then((r) => r.json() as Promise<{ userId: string }>)
+  .then(({ userId }) => (localStorage.setItem('userId', userId), userId))
+  .catch(() => localStorage.getItem('userId') ?? undefined)
 
 const client = createClient({
   transport: electricTransport(),

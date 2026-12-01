@@ -1,9 +1,7 @@
 import { createApp, defineModule, type AppOptions } from '@bolide/core'
 import { dataModule, postgresSync, replicationSync, type ListeningSqlClient, type SyncSource } from '@bolide/data/server'
-import { ServerConfig } from './config.ts'
 import { lists, members, mutators, myLists, myTodos, todos } from './shared/schema.ts'
-import { UserId } from './user.ts'
-import { WebModule } from './web.ts'
+import { me, UserId } from './user.ts'
 
 export interface TodosOptions {
   /** A postgres.js client. */
@@ -20,11 +18,9 @@ export function buildApp({ sql, url }: TodosOptions, options: Partial<AppOptions
   const AppModule = defineModule({
     name: 'app',
     imports: [
-      defineModule({ name: 'user', global: true, providers: [UserId], exports: [UserId] }),
+      defineModule({ name: 'user', global: true, providers: [UserId], exports: [UserId], routes: [me] }),
       dataModule({ sql, tables: [lists, members, todos], mutators, shapes: [myLists, myTodos], sync: pickSync(sql, url), userId: UserId }),
-      WebModule,
     ],
-    providers: [ServerConfig],
   })
   return createApp({ modules: [AppModule], ...options })
 }

@@ -6,3 +6,4 @@ dist/
 packages/cli/test/.tmp/
 packages/cli/test/.tmp-db-*/
 packages/cli/templates/
+packages/vite/test/.tmp-*/

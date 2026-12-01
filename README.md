@@ -32,6 +32,7 @@ An experimental Node.js/TypeScript framework that combines:
 | [`@bolide/vue`](packages/vue) | Vue composables: `useShape`, `useRow`, `useMutation`. |
 | [`@bolide/svelte`](packages/svelte) | Svelte stores (Svelte 4 and 5): `db.shape`, `db.row`, `db.mutation`. |
 | [`@bolide/solid`](packages/solid) | Solid signals: `createShape`, `createRow`, `createMutation`. |
+| [`@bolide/vite`](packages/vite) | Vite plugin: the app and the frontend in one dev server; `vite build` makes a server for both. |
 
 ## Roadmap
 

@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$root"
 npm run build --silent
-npm pack -w @bolide/core -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/mail -w @bolide/storage -w @bolide/i18n -w @bolide/data -w @bolide/client -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid --pack-destination "$work" --silent >/dev/null
+npm pack -w @bolide/core -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/mail -w @bolide/storage -w @bolide/i18n -w @bolide/data -w @bolide/client -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite --pack-destination "$work" --silent >/dev/null
 node packages/cli/bin/bolide.mjs create "$work/app" >/dev/null
 cd "$work/app"
 node -e "
@@ -28,6 +28,7 @@ p.dependencies['@bolide/react'] = tgz('react')
 p.dependencies['@bolide/vue'] = tgz('vue')
 p.dependencies['@bolide/svelte'] = tgz('svelte')
 p.dependencies['@bolide/solid'] = tgz('solid')
+p.dependencies['@bolide/vite'] = tgz('vite')
 fs.writeFileSync('package.json', JSON.stringify(p, null, 2))
 "
 npm install --silent
@@ -110,6 +111,8 @@ const svelte = await import('@bolide/svelte')
 if (typeof svelte.bolide !== 'function') process.exit(1)
 const solid = await import('@bolide/solid')
 if (typeof solid.bolide !== 'function') process.exit(1)
+const { serve } = await import('@bolide/vite/serve')
+if (typeof serve !== 'function') process.exit(1)
 const { Storage, storageModule } = await import('@bolide/storage')
 const st = await createApp({ modules: [storageModule()], logger: createLogger({ level: 'error' }) })
 await st.get(Storage).put('a/b.txt', 'hi')
@@ -147,7 +150,7 @@ if [ -z "$ok" ]; then
 fi
 
 # The todos template, from the installed CLI: typecheck, its tests (the Postgres ones skip without
-# DATABASE_URL) and a production browser bundle from the packages' dist.
+# DATABASE_URL) and its production build (vite build: the browser bundle and the server).
 cd "$work"
 app/node_modules/.bin/bolide create todos --template todos >/dev/null
 cd todos
@@ -161,10 +164,13 @@ fs.writeFileSync('package.json', JSON.stringify(p, null, 2))
 npm install --silent
 npm run typecheck --silent
 npm test --silent
-./node_modules/.bin/esbuild src/client/main.tsx --bundle --minify --format=esm --define:process.env.NODE_ENV='"production"' --outfile=dist/app.js --log-level=warning
+npm run build --silent >/dev/null
 node -e "
-const kb = require('zlib').gzipSync(require('fs').readFileSync('dist/app.js')).length / 1024
+const fs = require('fs')
+const js = fs.readdirSync('dist/client/assets').filter((f) => f.endsWith('.js'))
+const kb = js.reduce((n, f) => n + require('zlib').gzipSync(fs.readFileSync('dist/client/assets/' + f)).length, 0) / 1024
 console.log('pack-check: todos bundle ' + kb.toFixed(1) + ' KB gzipped (React included)')
 if (kb > 120) process.exit(1)
+if (!fs.existsSync('dist/server/index.js')) process.exit(1)
 "
 echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass; todos template builds)"

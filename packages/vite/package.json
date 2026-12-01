@@ -37,6 +37,6 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json"
   },
   "engines": {
-    "node": ">=20.6"
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

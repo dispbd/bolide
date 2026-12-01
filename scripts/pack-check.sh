@@ -151,6 +151,11 @@ fi
 
 # The todos starters, from the installed CLI: typecheck (with vue-tsc and svelte-check for those UIs), the tests
 # (the Postgres ones skip without DATABASE_URL) and the production build (vite build: the browser bundle and the server).
+# Vite needs Node ^20.19 || >=22.12 (the rest of Bolide runs on 20.6).
+if ! node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > 22 || (a === 22 && b >= 12) || (a === 20 && b >= 19) ? 0 : 1)"; then
+  echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass); the starters need Vite, which needs Node ^20.19 || >=22.12, so they were not built on $(node -v)"
+  exit 0
+fi
 for ui in react vue svelte solid; do
   cd "$work"
   app/node_modules/.bin/bolide create "$ui" --template "$ui" >/dev/null

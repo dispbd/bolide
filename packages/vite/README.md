@@ -36,4 +36,4 @@ import { serve } from '@bolide/vite/serve'
 await listen(serve(await createServer(), { dir: 'dist/client' }))
 ```
 
-Vite 7 and 8 are supported (a peer dependency).
+Vite 7 and 8 are supported (a peer dependency). Vite needs Node ^20.19 or >=22.12, so an app built with it does too; the rest of Bolide runs on Node 20.6.

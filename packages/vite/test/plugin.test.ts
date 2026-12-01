@@ -19,7 +19,11 @@ const config = (): InlineConfig => ({
   server: { port: 0, strictPort: false, hmr: false },
 })
 
-describe('@bolide/vite', () => {
+// Vite 8 itself needs Node 20.19 or 22.12; the rest of Bolide runs on 20.6.
+const [major, minor] = process.versions.node.split('.').map(Number) as [number, number]
+const viteRuns = major > 22 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19)
+
+describe('@bolide/vite', { skip: !viteRuns && `Vite needs Node ^20.19 || >=22.12, this is ${process.versions.node}` }, () => {
   before(() => cp(fileURLToPath(new URL('./fixture/', import.meta.url)), dir, { recursive: true }))
   after(() => rm(dir, { recursive: true, force: true }))
 

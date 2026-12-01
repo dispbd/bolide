@@ -19,7 +19,7 @@ An experimental Node.js/TypeScript framework that combines:
 | Package | Status |
 |---|---|
 | [`@bolide/core`](packages/core) | Modules, DI, routes, validation, config, OpenAPI, middleware, logging, tracing. |
-| [`@bolide/cli`](packages/cli) | `bolide create`, `bolide dev`. |
+| [`@bolide/cli`](packages/cli) | `bolide create` (an API, or a live todos app with React, Vue, Svelte or Solid), `bolide dev`, `bolide db`. |
 | [`@bolide/cache`](packages/cache) | Cache with memory and Redis drivers. |
 | [`@bolide/queue`](packages/queue) | Background jobs and cron, memory and Postgres drivers. |
 | [`@bolide/auth`](packages/auth) | Sessions, passwords, guards, CSRF protection. |

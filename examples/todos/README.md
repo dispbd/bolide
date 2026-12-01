@@ -1,6 +1,6 @@
 # Todos
 
-A [Bolide](https://github.com/dispbd/bolide) app with live data: a change shows at once, is checked again on the server, and reaches your other tabs. Made with `bolide create my-app --template todos`.
+A [Bolide](https://github.com/dispbd/bolide) app with live data: a change shows at once, is checked again on the server, and reaches your other tabs. Made with `bolide create my-app --template react`; the `vue`, `svelte` and `solid` templates are the same app with another UI.
 
 ```bash
 npm install
@@ -14,7 +14,7 @@ Open the page in two tabs and add a todo: it shows in the first at once and in t
 ## Where things are
 
 - `src/shared/schema.ts`: the tables, the shapes (who may read what) and the mutators (every change the UI can make). The server and the browser import the same file. A user reads the lists they are a member of and their todos: `{ listId: { in: query(members, 'listId', { userId }) } }`.
-- `index.html` and `src/client/`: the page and the React UI, served by Vite with hot reload. `useShape(myTodos)` gives live rows; `useMutation(toggleTodo)` changes them. The client keeps rows and unsent changes in IndexedDB, so a reload shows them at once.
+- `index.html` and `src/client/`: the page and the React UI, served by Vite with hot reload. The UI reads live rows from shapes (`myTodos`) and changes them with mutators (`toggleTodo`), through `@bolide/react`. The client keeps rows and unsent changes in IndexedDB, so a reload shows them at once.
 - `src/server.ts`: the server entry for `@bolide/vite` (see `vite.config.ts`). In development the app runs inside Vite's dev server and is made again when server code changes.
 - `src/app.ts`: the app. `dataModule` serves `POST /api/data/mutate` and `GET /api/data/shape/:name`.
 - `src/user.ts`: who is asking. Each browser is an anonymous user with an id in a cookie, set by `GET /api/me`; swap in sessions from `@bolide/auth` for real accounts.

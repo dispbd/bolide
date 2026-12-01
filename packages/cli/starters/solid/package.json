@@ -1,0 +1,10 @@
+{
+  "dependencies": {
+    "@bolide/solid": "0.0.0",
+    "@solidjs/web": "^2.0.0",
+    "solid-js": "^2.0.0"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.0"
+  }
+}

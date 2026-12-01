@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { max-width: 32rem; margin: 3rem auto; padding: 0 1rem; }
+form { display: flex; gap: .5rem; }
+form input { flex: 1; }
+input, button { font: inherit; padding: .4rem .6rem; }
+ul { list-style: none; padding: 0; }
+li { display: flex; align-items: center; gap: .5rem; padding: .35rem 0; border-bottom: 1px solid #8884; }
+li span { flex: 1; }
+li.done span { text-decoration: line-through; opacity: .6; }
+li button { border: 0; background: none; cursor: pointer; opacity: .5; }
+.lists { display: flex; flex-wrap: wrap; gap: .5rem; }
+.lists .current { font-weight: 600; }
+.lists .new-list input { width: 8rem; }
+.row { display: flex; justify-content: space-between; align-items: center; }
+.error { color: #c33; }
+.muted { opacity: .6; }

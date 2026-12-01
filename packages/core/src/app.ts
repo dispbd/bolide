@@ -1,4 +1,5 @@
 import { AppEnv, processEnv, type Env } from './config.ts'
+import { toMs, type Duration } from './duration.ts'
 import { Container, type Override } from './container.ts'
 import { buildHttp, CurrentRequest, type ErrorReporter, type RouteInfo } from './http.ts'
 import { BolideError } from './errors.ts'
@@ -32,6 +33,20 @@ export interface AppOptions {
   openapi?: OpenApiOptions
   /** App-wide middleware and guards, outermost first. They run for every request, including 404s. */
   use?: readonly Use[]
+  /**
+   * Health routes for load balancers and orchestrators: `GET /health` answers 200 while the process serves
+   * (liveness), `GET /health/ready` runs every service's `healthCheck` and answers 503 if one fails or the app is
+   * closing (readiness). They skip middleware and the access log, and say which checks failed but not why (that
+   * goes to the log). `true` for the defaults.
+   */
+  health?: boolean | HealthOptions
+}
+
+export interface HealthOptions {
+  /** Default `/health`; readiness is at `${path}/ready`. */
+  path?: string
+  /** A check that takes longer fails. Default `2s`. */
+  timeout?: Duration
 }
 
 export interface App {
@@ -41,6 +56,8 @@ export interface App {
   get<S extends AnyService>(service: S): InstanceOf<S>
   /** Every route with its full path, for docs and tooling. */
   readonly routes: readonly RouteInfo[]
+  /** GET paths the app answers besides its routes: the OpenAPI document and the health routes, when they are on. */
+  readonly otherPaths: readonly string[]
   /** Runs onDestroy hooks. Call it on shutdown. */
   close(): Promise<void>
 }
@@ -80,13 +97,48 @@ export async function createApp(options: AppOptions): Promise<App> {
     // Without a tracer, requests skip the span wrapper entirely.
     tracer: options.tracer || options.overrides?.some((o) => o.provide === Tracer) ? () => container.get(Tracer) : undefined,
   })
+  const health = options.health ? serveHealth(http.routes, options.health === true ? {} : options.health, container, log) : undefined
   await container.start()
   return {
-    fetch: (request) => http.fetch(request),
+    fetch: health ? (request) => health.handle(request) ?? http.fetch(request) : (request) => http.fetch(request),
     get: (service) => container.get(service),
     routes: http.routes,
+    otherPaths: [...(openapi ? [openApiPath(openapi)] : []), ...(health?.paths ?? [])],
     close: () => container.stop(),
   }
+}
+
+function serveHealth(routes: readonly RouteInfo[], options: HealthOptions, container: Container, log: () => Logger) {
+  const live = options.path ?? '/health'
+  const ready = `${live}/ready`
+  if (!live.startsWith('/') || live.endsWith('/')) throw new BolideError(`health.path must start with "/" and not end with one, got "${live}".`)
+  for (const path of [live, ready]) {
+    const taken = routes.find((r) => r.method === 'GET' && r.path === path)
+    if (taken) throw new BolideError(`the health route "${path}" is also a route in module "${taken.module}". Set health.path to another path.`)
+  }
+  const timeout = toMs(options.timeout ?? '2s')
+  const failing = new Set<string>()
+  const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+  const handle = (request: Request): Promise<Response> | undefined => {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return undefined
+    const path = new URL(request.url).pathname
+    if (path === live) return Promise.resolve(json({ status: 'ok' }))
+    if (path !== ready) return undefined
+    return container.check(timeout).then((results) => {
+      const checks: Record<string, 'ok' | 'failed'> = {}
+      for (const { name, error } of results) {
+        checks[name] = error === undefined ? 'ok' : 'failed'
+        // Once per change, not on every probe.
+        if (error !== undefined && !failing.has(name)) {
+          failing.add(name)
+          if (name !== 'app') log().warn(`health check failed: ${name}`, { err: error })
+        } else if (error === undefined && failing.delete(name)) log().info(`health check passes again: ${name}`)
+      }
+      const ok = results.every((r) => r.error === undefined)
+      return json({ status: ok ? 'ok' : 'unavailable', checks }, ok ? 200 : 503)
+    })
+  }
+  return { paths: [live, ready], handle }
 }
 
 function defaultLogger(env: Env) {
@@ -97,12 +149,14 @@ function defaultLogger(env: Env) {
   return createLogger({ level, format })
 }
 
+const openApiPath = (options: OpenApiOptions) => options.path ?? '/openapi.json'
+
 /**
  * Answers GET requests for the document before the router runs, so the document path
  * wins over a param route that would also match it (e.g. `GET /:slug`).
  */
 function serveOpenApi(routes: readonly RouteInfo[], options: OpenApiOptions) {
-  const path = options.path ?? '/openapi.json'
+  const path = openApiPath(options)
   if (!path.startsWith('/')) throw new BolideError(`openapi.path must start with "/", got "${path}".`)
   const taken = routes.find((r) => r.method === 'GET' && r.path === path)
   if (taken) throw new BolideError(`openapi.path "${path}" is also a route in module "${taken.module}". Pick another path.`)

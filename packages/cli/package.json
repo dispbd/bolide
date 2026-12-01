@@ -21,6 +21,7 @@
     "bin",
     "dist",
     "templates",
+    "starters",
     "README.md"
   ],
   "scripts": {

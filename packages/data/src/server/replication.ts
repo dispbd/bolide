@@ -1,14 +1,16 @@
 import type { SqlClient } from './migrate.ts'
 import { decodePgOutput, formatLsn, parseLsn, type Relation, type TextRow } from './pgoutput.ts'
 import type { SyncSource, WhereSql } from './shapes.ts'
-import { hash, mustRefetch, PAGE, project, q, shapeMessage, shapeResponse, upToDate, waiter } from './sync-protocol.ts'
+import { hash, PAGE, project, q, shapeHandle, shapeMessage, upToDate, waiter } from './sync-protocol.ts'
 
 export interface ReplicationSyncOptions {
   /** The database URL for the replication connection (the `postgres` package opens it). */
   url: string
   /**
    * The replication slot. It survives restarts, so the app picks up where it stopped. Each running instance of
-   * the app needs its own: `bolide_${hostname}`, for instance. Default `bolide`.
+   * the app needs its own: `bolide_${hostname}`, for instance. Slots belong to the whole Postgres server, not to a
+   * database, so the default is `bolide_` and the database's name: apps on other databases of the same server
+   * don't take it.
    */
   slot?: string
   /** The publication with the synced tables. Default `bolide`. */
@@ -90,10 +92,10 @@ const ident = /^[a-z_][a-z0-9_]*$/
  * Offsets are positions in the WAL, so they stay valid across restarts and between instances of the app.
  */
 export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions): SyncSource {
-  const slot = options.slot ?? 'bolide'
+  let slot = options.slot
   const publication = options.publication ?? 'bolide'
   for (const [what, name] of [
-    ['slot', slot],
+    ['slot', slot ?? 'bolide'],
     ['publication', publication],
   ] as const)
     if (!ident.test(name)) throw new TypeError(`replicationSync: the ${what} name "${name}" must be lowercase letters, digits and _.`)
@@ -260,6 +262,15 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
     try {
       const [id] = (await repl.unsafe(`IDENTIFY_SYSTEM`)) as unknown as [{ systemid: string }]
       systemId = id.systemid
+      if (!slot) {
+        const [{ db }] = (await sql.unsafe(`select current_database() as db`)) as [{ db: string }]
+        slot = `bolide_${db.toLowerCase().replace(/[^a-z0-9_]+/g, '_')}`.slice(0, 63)
+        // The default used to be "bolide": after an upgrade nothing reads that slot, and it keeps WAL.
+        const [legacy] = (await sql.unsafe(`select 1 from pg_replication_slots where slot_name = 'bolide' and database = current_database() and not active`)) as unknown[]
+        if (legacy) log(`replicationSync: the slot "bolide" is left from an older default and nothing reads it, so Postgres keeps WAL for it. Drop it: select pg_drop_replication_slot('bolide')`)
+      }
+      const [other] = (await sql.unsafe(`select database from pg_replication_slots where slot_name = $1 and database <> current_database()`, [slot])) as [{ database: string }?]
+      if (other) throw new Error(`replicationSync: the slot "${slot}" belongs to the database "${other.database}". Slots are shared by the whole server: pick another one, replicationSync(sql, { slot: '…' }).`)
       let [state] = (await sql.unsafe(`select confirmed_flush_lsn::text as lsn, wal_status from pg_replication_slots where slot_name = $1 and database = current_database()`, [slot])) as [{ lsn: string | null; wal_status: string }?]
       if (state?.wal_status === 'lost') {
         await sql.unsafe(`select pg_drop_replication_slot($1)`, [slot])
@@ -513,8 +524,7 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
     async fetchShape({ table, columns, where, protocol, signal }) {
       const log = await track(table)
       const deps = await Promise.all((where.deps ?? []).map(async (d) => ({ log: await track(d.table), where: d.where })))
-      const handle = `r-${hash(`${systemId}|${table}|${columns.join(',')}|${where.sql}|${where.params.join('\u0000')}`)}`
-      const json = shapeResponse(handle)
+      const { json, valid, refetch } = shapeHandle(`r-${hash(`${systemId}|${table}|${columns.join(',')}|${where.sql}|${where.params.join('\u0000')}`)}`, protocol)
       const offsetParam = protocol.get('offset') ?? '-1'
       const live = protocol.get('live') === 'true'
 
@@ -549,11 +559,11 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
         return json(body, { 'electric-offset': offsetOfSafe(pos), 'electric-schema': '{}', 'electric-up-to-date': '' })
       }
 
-      if (protocol.get('handle') !== handle) return json(mustRefetch, {}, 409)
+      if (!valid) return refetch()
       const offset = parseOffset(offsetParam)
       if (!offset) return json({ message: `bad offset "${offsetParam}"` }, {}, 400)
       // Older than what is kept (or from before a lost slot): start over.
-      if ([log, ...deps.map((d) => d.log)].some((l) => after(l.floor, offset))) return json(mustRefetch, {}, 409)
+      if ([log, ...deps.map((d) => d.log)].some((l) => after(l.floor, offset))) return refetch()
 
       // Everything up to `top` is read at the same moment, so the offset given back covers exactly what was checked.
       const read = () => ({ top: [head, LAST] as Pos, changes: since(log, offset), depChanges: deps.map((d) => since(d.log, offset)) })
@@ -564,14 +574,14 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
         if (!signal.aborted) ({ top, changes, depChanges } = read())
       }
       woken?.cancel()
-      if (changes.some((c) => c.op === 'truncate')) return json(mustRefetch, {}, 409)
+      if (changes.some((c) => c.op === 'truncate')) return refetch()
       // A row that a query(...) of the rule reads changed in a way that matters: the shape's rows may differ now.
       for (const [k, dc] of depChanges.entries()) {
         if (!dc.length) continue
-        if (dc.some((c) => c.op === 'truncate')) return json(mustRefetch, {}, 409)
+        if (dc.some((c) => c.op === 'truncate')) return refetch()
         for (let i = 0; i < dc.length; i += PAGE) {
           const evaluated = await evaluate(deps[k]!.log, deps[k]!.where, dc.slice(i, i + PAGE))
-          if (evaluated.some((e) => e.new_in || e.old_in)) return json(mustRefetch, {}, 409)
+          if (evaluated.some((e) => e.new_in || e.old_in)) return refetch()
         }
       }
 

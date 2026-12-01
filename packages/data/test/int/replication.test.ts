@@ -225,4 +225,34 @@ describe('replicationSync on Postgres', () => {
     await held.close!()
     assert.throws(() => replicationSync(sql, { url, slot: 'Bad-Name' }), /lowercase/)
   })
+
+  test('slots belong to the server: the default one is named after the database, and one of another database is refused', async () => {
+    const [{ db }] = await admin.unsafe(`select current_database() as db`)
+    const named = `bolide_${db.replace(/[^a-z0-9_]+/g, '_')}`
+    // A slot left by the old default ("bolide") is reported, since nothing reads it any more.
+    const legacy = (await admin.unsafe(`select 1 from pg_replication_slots where slot_name = 'bolide'`)).length === 0
+    if (legacy) await admin.unsafe(`select pg_create_logical_replication_slot('bolide', 'pgoutput')`)
+    const logged: string[] = []
+    const byDefault = replicationSync(sql, { url, publication, log: (m) => logged.push(m) })
+    try {
+      await byDefault.start!(['items'])
+      assert.equal((await admin.unsafe(`select 1 from pg_replication_slots where slot_name = $1 and database = $2`, [named, db])).length, 1)
+      if (legacy) assert.ok(logged.some((m) => /slot "bolide" is left from an older default/.test(m)), logged.join('\n'))
+    } finally {
+      await byDefault.close!()
+      await admin.unsafe(`select pg_drop_replication_slot($1)`, [named]).catch(() => {})
+      if (legacy) await admin.unsafe(`select pg_drop_replication_slot('bolide')`).catch(() => {})
+    }
+    const elsewhere = postgres(url.replace(/\/[^/?]*(\?|$)/, '/postgres$1'), { onnotice: () => {} })
+    const foreign = `${slot}_other_db`
+    await elsewhere.unsafe(`select pg_create_logical_replication_slot($1, 'pgoutput')`, [foreign])
+    try {
+      const taken = replicationSync(sql, { url, slot: foreign, publication })
+      await assert.rejects(taken.start!(['items']), /belongs to the database "postgres"/)
+      await taken.close!()
+    } finally {
+      await elsewhere.unsafe(`select pg_drop_replication_slot($1)`, [foreign])
+      await elsewhere.end()
+    }
+  })
 })

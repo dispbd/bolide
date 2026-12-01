@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$root"
 npm run build --silent
-npm pack -w @bolide/core -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/mail -w @bolide/storage -w @bolide/i18n -w @bolide/data -w @bolide/client -w @bolide/react -w @bolide/vue --pack-destination "$work" --silent >/dev/null
+npm pack -w @bolide/core -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/mail -w @bolide/storage -w @bolide/i18n -w @bolide/data -w @bolide/client -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite --pack-destination "$work" --silent >/dev/null
 node packages/cli/bin/bolide.mjs create "$work/app" >/dev/null
 cd "$work/app"
 node -e "
@@ -26,6 +26,9 @@ p.dependencies['@bolide/data'] = tgz('data')
 p.dependencies['@bolide/client'] = tgz('client')
 p.dependencies['@bolide/react'] = tgz('react')
 p.dependencies['@bolide/vue'] = tgz('vue')
+p.dependencies['@bolide/svelte'] = tgz('svelte')
+p.dependencies['@bolide/solid'] = tgz('solid')
+p.dependencies['@bolide/vite'] = tgz('vite')
 fs.writeFileSync('package.json', JSON.stringify(p, null, 2))
 "
 npm install --silent
@@ -104,6 +107,12 @@ const { useShape } = await import('@bolide/react')
 if (typeof useShape !== 'function') process.exit(1)
 const vue = await import('@bolide/vue')
 if (typeof vue.useShape !== 'function') process.exit(1)
+const svelte = await import('@bolide/svelte')
+if (typeof svelte.bolide !== 'function') process.exit(1)
+const solid = await import('@bolide/solid')
+if (typeof solid.bolide !== 'function') process.exit(1)
+const { serve } = await import('@bolide/vite/serve')
+if (typeof serve !== 'function') process.exit(1)
 const { Storage, storageModule } = await import('@bolide/storage')
 const st = await createApp({ modules: [storageModule()], logger: createLogger({ level: 'error' }) })
 await st.get(Storage).put('a/b.txt', 'hi')
@@ -140,25 +149,35 @@ if [ -z "$ok" ]; then
   exit 1
 fi
 
-# The todos template, from the installed CLI: typecheck, its tests (the Postgres ones skip without
-# DATABASE_URL) and a production browser bundle from the packages' dist.
-cd "$work"
-app/node_modules/.bin/bolide create todos --template todos >/dev/null
-cd todos
-node -e "
+# The todos starters, from the installed CLI: typecheck (with vue-tsc and svelte-check for those UIs), the tests
+# (the Postgres ones skip without DATABASE_URL) and the production build (vite build: the browser bundle and the server).
+# Vite needs Node ^20.19 || >=22.12 (the rest of Bolide runs on 20.6).
+if ! node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > 22 || (a === 22 && b >= 12) || (a === 20 && b >= 19) ? 0 : 1)"; then
+  echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass); the starters need Vite, which needs Node ^20.19 || >=22.12, so they were not built on $(node -v)"
+  exit 0
+fi
+for ui in react vue svelte solid; do
+  cd "$work"
+  app/node_modules/.bin/bolide create "$ui" --template "$ui" >/dev/null
+  cd "$ui"
+  node -e "
 const fs = require('fs')
 const p = JSON.parse(fs.readFileSync('package.json', 'utf8'))
 const tgz = (name) => 'file:../' + fs.readdirSync('..').find((f) => f.startsWith('bolide-' + name + '-'))
 for (const deps of [p.dependencies, p.devDependencies]) for (const d of Object.keys(deps)) if (d.startsWith('@bolide/')) deps[d] = tgz(d.slice(8))
 fs.writeFileSync('package.json', JSON.stringify(p, null, 2))
 "
-npm install --silent
-npm run typecheck --silent
-npm test --silent
-./node_modules/.bin/esbuild src/client/main.tsx --bundle --minify --format=esm --define:process.env.NODE_ENV='"production"' --outfile=dist/app.js --log-level=warning
-node -e "
-const kb = require('zlib').gzipSync(require('fs').readFileSync('dist/app.js')).length / 1024
-console.log('pack-check: todos bundle ' + kb.toFixed(1) + ' KB gzipped (React included)')
+  npm install --silent
+  npm run typecheck --silent >/dev/null
+  npm test --silent >/dev/null
+  npm run build --silent >/dev/null
+  UI="$ui" node -e "
+const fs = require('fs')
+const js = fs.readdirSync('dist/client/assets').filter((f) => f.endsWith('.js'))
+const kb = js.reduce((n, f) => n + require('zlib').gzipSync(fs.readFileSync('dist/client/assets/' + f)).length, 0) / 1024
+console.log('pack-check: ' + process.env.UI + ' starter, ' + kb.toFixed(1) + ' KB of JS gzipped')
 if (kb > 120) process.exit(1)
+if (!fs.existsSync('dist/server/index.js')) process.exit(1)
 "
-echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass; todos template builds)"
+done
+echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass; the four starters typecheck, test and build)"

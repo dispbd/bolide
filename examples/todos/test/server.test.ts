@@ -3,7 +3,6 @@ import { after, before, describe, test } from 'node:test'
 import { migrate, readMigrations } from '@bolide/data/server'
 import postgres from 'postgres'
 import { buildApp } from '../src/app.ts'
-import { stopBundler } from '../src/web.ts'
 
 // Needs Postgres: DATABASE_URL=postgres://... npm test. Each run uses its own schema and drops it after.
 const url = process.env.DATABASE_URL
@@ -21,20 +20,26 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
   })
   after(async () => {
     await app?.close()
-    await stopBundler()
     await sql.end()
     await admin.unsafe(`drop schema if exists ${schema} cascade`)
     await admin.end()
   })
 
-  test('the page gives a new browser a user, and serves the bundle', async () => {
-    const page = await app.fetch(new Request('http://test/'))
-    assert.equal(page.status, 200)
-    assert.match(page.headers.get('set-cookie') ?? '', /^uid=[0-9a-f-]{36}; Path=\/; HttpOnly; SameSite=Lax/)
-    assert.match(await page.text(), /<meta name="user-id" content="[0-9a-f-]{36}">/)
-    const js = await app.fetch(new Request('http://test/app.js'))
-    assert.equal(js.status, 200)
-    assert.match(await js.text(), /todos\.mine/)
+  test('the readiness route checks the database', async () => {
+    const res = await app.fetch(new Request('http://test/health/ready'))
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { status: 'ok', checks: { 'data database': 'ok' } })
+  })
+
+  test('a new browser gets a user, which it keeps', async () => {
+    const first = await app.fetch(new Request('http://test/api/me'))
+    assert.equal(first.status, 200)
+    const cookie = first.headers.get('set-cookie') ?? ''
+    assert.match(cookie, /^uid=[0-9a-f-]{36}; Path=\/; HttpOnly; SameSite=Lax/)
+    const { userId } = (await first.json()) as { userId: string }
+    const again = await app.fetch(new Request('http://test/api/me', { headers: { cookie: cookie.split(';')[0]! } }))
+    assert.deepEqual(await again.json(), { userId })
+    assert.equal(again.headers.get('set-cookie'), null)
   })
 
   test('a shared list reaches whoever joins it, and no one else', async () => {

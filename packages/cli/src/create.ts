@@ -14,18 +14,22 @@ export interface CreateOptions {
   local?: string
   /** Write into a directory that already has files. Existing files are kept, never overwritten. */
   force?: boolean
-  /** `default` (an API with one module) or `todos` (Postgres, live sync and a React UI). */
+  /**
+   * `default` (an API with one module), or the shared-lists todos app (Postgres, live sync) with a UI in `react`,
+   * `vue`, `svelte` or `solid`. `todos` is the React one.
+   */
   template?: string
 }
 
-export const templates = ['default', 'todos'] as const
+export const templates = ['default', 'react', 'vue', 'svelte', 'solid'] as const
+const aliases: Record<string, string> = { todos: 'react' }
 
 /** Writes a new project. Refuses a non-empty directory unless `force` is set. */
 export async function create(options: CreateOptions) {
   const dir = resolve(options.dir)
   const name = packageName(basename(dir))
   const local = options.local && resolve(options.local)
-  const kind = options.template ?? 'default'
+  const kind = aliases[options.template ?? ''] ?? options.template ?? 'default'
   if (!(templates as readonly string[]).includes(kind)) throw new CliError(`unknown template "${kind}". Pick one of: ${templates.join(', ')}.`)
   if (local && !existsSync(join(local, 'packages', 'core', 'package.json'))) {
     throw new CliError(`--local ${local} is not a Bolide checkout (no packages/core/package.json there).`)
@@ -59,10 +63,42 @@ export async function create(options: CreateOptions) {
   return { dir, name, template: kind, files: written, kept, packageFields: fields }
 }
 
-/** An app from examples/: shipped in templates/ by the build, read from the checkout when running from source. */
+type Deps = Record<string, string>
+type Package = Record<string, unknown> & { scripts?: Deps; dependencies?: Deps; devDependencies?: Deps }
+
+/** What the React UI of examples/todos brings; another starter swaps it for its own. */
+const reactOnly = ['react', 'react-dom', '@bolide/react', '@types/react', '@types/react-dom', '@vitejs/plugin-react']
+
+/**
+ * The todos app: examples/todos (shipped in templates/ by the build, read from the checkout when running from
+ * source) is the React starter. The others are it with the UI from starters/<ui>: the files there replace the
+ * React client, and their package.json adds scripts and dependencies.
+ */
 async function example(kind: string, name: string, link: (pkg: string) => string) {
-  const shipped = fileURLToPath(new URL(`../templates/${kind}/`, import.meta.url))
-  const root = existsSync(shipped) ? shipped : fileURLToPath(new URL(`../../../examples/${kind}/`, import.meta.url))
+  const shipped = fileURLToPath(new URL('../templates/todos/', import.meta.url))
+  const files = await readTree(existsSync(shipped) ? shipped : fileURLToPath(new URL('../../../examples/todos/', import.meta.url)))
+  const pkg = JSON.parse(files['package.json']!) as Package
+  if (kind !== 'react') {
+    const ui = await readTree(fileURLToPath(new URL(`../starters/${kind}/`, import.meta.url)))
+    for (const path of Object.keys(files)) if (path.startsWith('src/client/') && path !== 'src/client/style.css') delete files[path]
+    const extra = JSON.parse(ui['package.json']!) as Package
+    delete ui['package.json']
+    Object.assign(files, ui)
+    for (const key of ['dependencies', 'devDependencies'] as const) {
+      const deps = Object.fromEntries(Object.entries(pkg[key] ?? {}).filter(([d]) => !reactOnly.includes(d)))
+      pkg[key] = sorted({ ...deps, ...extra[key] })
+    }
+    pkg.scripts = { ...pkg.scripts, ...extra.scripts }
+    const label = kind[0]!.toUpperCase() + kind.slice(1)
+    files['README.md'] = files['README.md']!.replace('--template react', `--template ${kind}`).replace('@bolide/react', `@bolide/${kind}`).replaceAll('React', label)
+  }
+  pkg.name = name
+  for (const deps of [pkg.dependencies, pkg.devDependencies]) for (const dep of Object.keys(deps ?? {})) if (dep.startsWith('@bolide/')) deps![dep] = link(dep.slice('@bolide/'.length))
+  files['package.json'] = JSON.stringify(pkg, null, 2) + '\n'
+  return files
+}
+
+async function readTree(root: string) {
   const files: Record<string, string> = {}
   const walk = async (rel: string) => {
     for (const e of await readdir(join(root, rel), { withFileTypes: true })) {
@@ -73,12 +109,10 @@ async function example(kind: string, name: string, link: (pkg: string) => string
     }
   }
   await walk('')
-  const pkg = JSON.parse(files['package.json']!) as Record<string, unknown> & { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
-  pkg.name = name
-  for (const deps of [pkg.dependencies, pkg.devDependencies]) for (const dep of Object.keys(deps ?? {})) if (dep.startsWith('@bolide/')) deps![dep] = link(dep.slice('@bolide/'.length))
-  files['package.json'] = JSON.stringify(pkg, null, 2) + '\n'
   return files
 }
+
+const sorted = (deps: Deps) => Object.fromEntries(Object.entries(deps).sort(([a], [b]) => a.localeCompare(b)))
 
 const pick = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]))
 

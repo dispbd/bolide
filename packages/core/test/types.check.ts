@@ -196,3 +196,19 @@ import { bind } from '../src/container.ts'
 bind(Db, { useValue: { query: (sql: string) => [sql] } })
 // @ts-expect-error wrong instance type
 bind(Db, { useValue: { query: 1 } })
+
+// healthCheck gets the service's own instance.
+defineService({
+  name: 'Pinged',
+  factory: () => ({ ping: async () => true }),
+  healthCheck: async (pinged) => {
+    await pinged.ping()
+    // @ts-expect-error no such method
+    pinged.pong()
+  },
+})
+// health: true or options; a bad timeout is a type error.
+import { createApp } from '../src/app.ts'
+void createApp({ modules: [], health: { path: '/healthz', timeout: '500ms' } })
+// @ts-expect-error not a Duration
+void createApp({ modules: [], health: { timeout: '5 seconds' } })

@@ -1,0 +1,42 @@
+{
+  "name": "@bolide/vite",
+  "version": "0.0.0",
+  "description": "Vite plugin for Bolide: the app runs inside Vite's dev server, and vite build makes a server that serves both",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bolide-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./serve": {
+      "bolide-source": "./src/serve.ts",
+      "types": "./dist/serve.d.ts",
+      "default": "./dist/serve.js"
+    }
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.5"
+  },
+  "peerDependencies": {
+    "@bolide/core": "0.0.0",
+    "vite": "^7.0.0 || ^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

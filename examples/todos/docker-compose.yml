@@ -1,15 +1,32 @@
-# Postgres for development: `docker compose up -d`. wal_level=logical lets the app read changes from the WAL.
+# Development: `docker compose up -d postgres`, then `npm run dev`.
+# Production-like, the app's image and Postgres together: `docker compose up --build`, then http://localhost:3000.
 services:
   postgres:
     image: postgres:16
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: todos
+    # The app reads changes from the WAL (replicationSync); without it, it falls back to a trigger.
     command: postgres -c wal_level=logical
     ports:
       - 5432:5432
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 2s
+      retries: 15
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/todos
+    ports:
+      - 3000:3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   pgdata:

@@ -16,7 +16,7 @@ export {
   type SuccessStatus,
 } from './route.ts'
 export { CurrentRequest, type ErrorReporter, type RouteInfo } from './http.ts'
-export { createApp, type App, type AppOptions } from './app.ts'
+export { createApp, type App, type AppOptions, type HealthOptions } from './app.ts'
 export { AppEnv, defineConfig, type ConfigOptions, type Env } from './config.ts'
 export { openApiDocument, type OpenApiOptions } from './openapi.ts'
 export { defineGuard, defineMiddleware, type Guard, type Middleware, type MiddlewareContext, type Use } from './middleware.ts'

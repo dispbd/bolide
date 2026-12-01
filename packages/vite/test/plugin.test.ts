@@ -4,8 +4,13 @@ import { spawn } from 'node:child_process'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { cp, readFile, rm, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { createBuilder, createServer, type InlineConfig, type ViteDevServer } from 'vite'
-import { bolide } from '../src/index.ts'
+import type { InlineConfig, ViteDevServer } from 'vite'
+
+// Vite 8 itself needs Node 20.19 or 22.12 (it doesn't even load on older ones); the rest of Bolide runs on 20.6.
+const [major, minor] = process.versions.node.split('.').map(Number) as [number, number]
+const viteRuns = major > 22 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19)
+const { createBuilder, createServer } = viteRuns ? await import('vite') : ({} as typeof import('vite'))
+const { bolide } = viteRuns ? await import('../src/index.ts') : ({} as typeof import('../src/index.ts'))
 
 // A copy of the fixture next to it, so packages resolve from the repo's node_modules.
 const dir = fileURLToPath(new URL(`./.tmp-${process.pid}/`, import.meta.url))
@@ -18,10 +23,6 @@ const config = (): InlineConfig => ({
   environments: { ssr: { resolve: { conditions: ['bolide-source', 'node', 'import'], externalConditions: ['bolide-source'] } } },
   server: { port: 0, strictPort: false, hmr: false },
 })
-
-// Vite 8 itself needs Node 20.19 or 22.12; the rest of Bolide runs on 20.6.
-const [major, minor] = process.versions.node.split('.').map(Number) as [number, number]
-const viteRuns = major > 22 || (major === 22 && minor >= 12) || (major === 20 && minor >= 19)
 
 describe('@bolide/vite', { skip: !viteRuns && `Vite needs Node ^20.19 || >=22.12, this is ${process.versions.node}` }, () => {
   before(() => cp(fileURLToPath(new URL('./fixture/', import.meta.url)), dir, { recursive: true }))

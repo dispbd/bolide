@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { migrate, readMigrations } from '@bolide/data/server'
@@ -15,7 +16,7 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
 
   before(async () => {
     await admin.unsafe(`create schema ${schema}`)
-    await migrate(sql, await readMigrations(new URL('../migrations', import.meta.url).pathname))
+    await migrate(sql, await readMigrations(fileURLToPath(new URL('../migrations', import.meta.url))))
     app = await buildApp({ sql }, { env: { LOG_LEVEL: 'warn' } })
   })
   after(async () => {

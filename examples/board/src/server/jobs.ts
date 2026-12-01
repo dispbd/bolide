@@ -45,11 +45,19 @@ export const Digest = defineJob({
   },
 })
 
+/** Removes expired sessions and expired limit counters (limits.ts), which otherwise pile up. */
 export function sessionSweep(store: ReturnType<typeof postgresSessionStore>) {
-  return defineJob({ name: 'sessions.sweep', handler: async () => void (await store.sweep()) })
+  return defineJob({
+    name: 'sessions.sweep',
+    inject: { sql: Db },
+    handler: async (_payload, { sql }) => {
+      await store.sweep()
+      await sql`delete from limits where until <= now()`
+    },
+  })
 }
 
-/** UTC times: the digest at 07:00, expired sessions removed hourly. */
+/** UTC times: the digest at 07:00, the sweep hourly. */
 export const schedules = (sweep: ReturnType<typeof sessionSweep>) => [
   defineSchedule({ cron: '0 7 * * *', job: Digest }),
   defineSchedule({ cron: '@hourly', job: sweep }),

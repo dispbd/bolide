@@ -222,7 +222,7 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     await app.get(Queue).enqueue(Digest, undefined)
     await app.get(Queue).idle()
     assert.equal(mail.lastTo('gone@example.com'), undefined)
-    // Each mail is its own job with a key, so running the digest again doesn't send it twice.
+    // Who was mailed today is recorded in `digests`, so running the digest again doesn't send it twice.
     const before = mail.sent.length
     await app.get(Queue).enqueue(Digest, undefined)
     await app.get(Queue).idle()

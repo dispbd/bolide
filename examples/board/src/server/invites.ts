@@ -31,12 +31,12 @@ export const invite = defineRoute({
     const userId = session.userId!
     const [board] = await sql<{ name: string }[]>`select b.name from boards b join members m on m.board_id = b.id where b.id = ${params.boardId} and m.user_id = ${userId}`
     if (!board) throw new HttpError(404, 'no such board')
-    // Invites send mail to any address with the board's and the sender's names in it, so they are limited.
-    // Counted per mail sent, whatever happens to the invite after, and before anything else, so parallel requests count too.
-    const sent = await countUse(sql, `invites:${userId}`, '1 day')
-    if (sent > INVITES_PER_DAY) throw new HttpError(429, `at most ${INVITES_PER_DAY} invites a day`)
     const [already] = await sql`select 1 from members m join users u on u.id = m.user_id where m.board_id = ${params.boardId} and u.email = ${body.email}`
     if (already) throw new HttpError(409, 'they are already on this board')
+    // Invites send mail to any address with the board's and the sender's names in it, so they are limited.
+    // Counted per mail sent, whatever happens to the invite after, in one upsert, so parallel requests count too.
+    const sent = await countUse(sql, `invites:${userId}`, '1 day')
+    if (sent > INVITES_PER_DAY) throw new HttpError(429, `at most ${INVITES_PER_DAY} invites a day`)
     const inviter = (await users.find(userId))!
     const secret = randomBytes(32).toString('base64url')
     const id = crypto.randomUUID()

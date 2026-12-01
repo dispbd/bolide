@@ -26,6 +26,10 @@ await mailer.send({ to: user.email, subject: 'Welcome', text: 'Hi!', html: '<p>H
 | `consoleTransport(log?)` | Development: logs recipients, subject and text. |
 | `smtpTransport(transporter)` | SMTP through nodemailer (your dependency): pass `nodemailer.createTransport(...)`. |
 | `httpTransport({ url, headers, body, id })` | Any JSON mail API over `fetch`: map the message to the provider's body. A non-2xx answer throws with the provider's message. |
+| `resendTransport({ apiKey })`, `postmarkTransport({ serverToken, messageStream })`, `sendgridTransport({ apiKey })` | Those providers' APIs, through `httpTransport`. |
+| `mailpitTransport({ url })` | [Mailpit](https://mailpit.axllent.org), a local mail catcher (`http://localhost:8025`): development and end-to-end tests. |
+
+`Mailer.send(message, { signal })` abandons the send when the signal aborts; the HTTP transports stop their request. `SendMail` passes the job's signal, so a send that outlives the job's timeout stops too. Attachment content given as a string is text, as with SMTP; the presets encode it for the API.
 
 A transport can also be a service, so its settings come from `defineConfig`: `mailModule({ transport: Smtp, imports: [configModule] })`.
 

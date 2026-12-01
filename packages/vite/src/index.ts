@@ -9,7 +9,7 @@ export interface BolideViteOptions {
    * makes it: `export default () => createApp({ modules })`. Default `src/server.ts`.
    */
   server?: string
-  /** Paths that belong to the app although they aren't routes, like `/openapi.json`. */
+  /** Paths that belong to the app although they aren't routes (the OpenAPI document and health routes are found by themselves). */
   paths?: readonly (string | RegExp)[]
 }
 

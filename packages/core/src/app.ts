@@ -56,6 +56,8 @@ export interface App {
   get<S extends AnyService>(service: S): InstanceOf<S>
   /** Every route with its full path, for docs and tooling. */
   readonly routes: readonly RouteInfo[]
+  /** GET paths the app answers besides its routes: the OpenAPI document and the health routes, when they are on. */
+  readonly otherPaths: readonly string[]
   /** Runs onDestroy hooks. Call it on shutdown. */
   close(): Promise<void>
 }
@@ -101,8 +103,14 @@ export async function createApp(options: AppOptions): Promise<App> {
     fetch: health ? (request) => health(request) ?? http.fetch(request) : (request) => http.fetch(request),
     get: (service) => container.get(service),
     routes: http.routes,
+    otherPaths: [...(openapi ? [openapi.path ?? '/openapi.json'] : []), ...(health ? healthPaths(options.health) : [])],
     close: () => container.stop(),
   }
+}
+
+function healthPaths(health: AppOptions['health']) {
+  const live = (health === true || !health ? undefined : health.path) ?? '/health'
+  return [live, `${live}/ready`]
 }
 
 function serveHealth(routes: readonly RouteInfo[], options: HealthOptions, container: Container, log: () => Logger) {

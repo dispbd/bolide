@@ -17,7 +17,7 @@ import { createApp } from '@bolide/core'
 export default () => createApp({ modules: [AppModule] })
 ```
 
-**`vite` (development).** Requests for the app's routes (any method, so a wrong one gets the app's 405) go to the app; everything else is Vite's: `index.html`, the browser code with hot reload, assets. When a file the server imports changes, the app is closed (`onDestroy` hooks run) and made again on the next request; the browser keeps its state. An error while making the app shows in Vite's overlay. Paths that belong to the app but aren't routes, like the OpenAPI document, go in `paths: ['/openapi.json']`.
+**`vite` (development).** Requests for the app's routes (any method, so a wrong one gets the app's 405) go to the app; everything else is Vite's: `index.html`, the browser code with hot reload, assets. When a file the server imports changes, the app is closed (`onDestroy` hooks run) and made again on the next request; the browser keeps its state. An error while making the app shows in Vite's overlay. The OpenAPI document and the health routes go to the app too (`app.otherPaths`); other paths that belong to the app without being routes (a handler of your own in front of `app.fetch`) go in `paths: ['/webhooks']`.
 
 **`vite build`.** Builds the browser into `dist/client` and a server into `dist/server/index.js`. `node dist/server/index.js` makes the app and serves it on `PORT` (default 3000) and `HOST`, with the browser build in front:
 

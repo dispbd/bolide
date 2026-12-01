@@ -101,6 +101,10 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     await other.post('/api/logout')
     assert.equal((await other.post('/api/login', { email: 'dan@example.com', password: 'correct horse' })).status, 200, 'other accounts are not locked')
     assert.equal((await other.call('/api/me')).status, 200)
+
+    // A burst of parallel guesses is counted too: at most five get to try a password.
+    const burst = await Promise.all(Array.from({ length: 12 }, () => browser().post('/api/login', { email: 'dan@example.com', password: 'wrong' })))
+    assert.deepEqual(burst.map((r) => r.status).sort(), [...Array(5).fill(401), ...Array(7).fill(429)])
   })
 
   test('a board, its lanes and cards reach its members only', async () => {
@@ -205,13 +209,58 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
       await ru.mutate('cards.add', { id, laneId: board.lanes[0], title, position: 1 })
       assert.equal((await ru.mutate('cards.update', { id, assigneeId: ivaId, dueDate, done })).status, 200)
     }
-    await app.get(Queue).enqueue((await import('../src/server/jobs.ts')).Digest, undefined)
+    // Someone removed from a board gets nothing more from it, even with cards still assigned.
+    const gone = browser()
+    const goneId = await gone.signUp('Gone')
+    await sql`insert into members (id, board_id, user_id) values (${`${board.id}:${goneId}`}, ${board.id}, ${goneId})`
+    const kept = crypto.randomUUID()
+    await ru.mutate('cards.add', { id: kept, laneId: board.lanes[0], title: 'Секрет', position: 2 })
+    assert.equal((await ru.mutate('cards.update', { id: kept, assigneeId: goneId, dueDate: today })).status, 200)
+    assert.equal((await ru.mutate('members.remove', { boardId: board.id, userId: goneId })).status, 200)
+
+    const { Digest } = await import('../src/server/jobs.ts')
+    await app.get(Queue).enqueue(Digest, undefined)
     await app.get(Queue).idle()
+    assert.equal(mail.lastTo('gone@example.com'), undefined)
+    // Each mail is its own job with a key, so running the digest again doesn't send it twice.
+    const before = mail.sent.length
+    await app.get(Queue).enqueue(Digest, undefined)
+    await app.get(Queue).idle()
+    assert.equal(mail.sent.length, before)
     const sent = mail.lastTo('iva@example.com')!
     assert.equal(sent.subject, '1 карточка ждёт вас сегодня')
     assert.match(sent.text!, /- Тесты \(Релиз\), срок/)
     assert.doesNotMatch(sent.text!, /Готово|Потом/)
     assert.match(sent.text!, new RegExp(`https://board.example/b/${board.id}`))
+  })
+
+  test('the server refuses what the rules forbid', async () => {
+    const [own, mem] = [browser(), browser()]
+    await own.signUp('Owen')
+    const memId = await mem.signUp('Mia')
+    const board = await newBoard(own, 'Rules')
+    await sql`insert into members (id, board_id, user_id) values (${`${board.id}:${memId}`}, ${board.id}, ${memId})`
+    assert.equal((await mem.mutate('boards.rename', { id: board.id, name: 'Mine' })).status, 403, 'only the owner renames')
+    assert.equal((await mem.mutate('boards.delete', { id: board.id })).status, 403, 'only the owner deletes')
+    assert.equal((await mem.mutate('lanes.add', { id: crypto.randomUUID(), boardId: board.id, name: 'Later', position: 9 })).status, 200, 'members edit the board')
+
+    // An expired invite is refused, and so is one that was cancelled.
+    const res = await own.post(`/api/boards/${board.id}/invites`, { email: 'late@example.com' })
+    const { id } = (await res.json()) as { id: string }
+    await app.get(Queue).idle()
+    const token = /invite\/([\w-]{43})/.exec(mail.lastTo('late@example.com')!.text!)![1]!
+    await sql`update invites set expires_at = now() - interval '1 second' where id = ${id}`
+    assert.equal((await browser().call(`/api/invites/${token}`)).status, 404)
+    assert.equal((await mem.post(`/api/invites/${token}/accept`)).status, 404)
+    await sql`update invites set expires_at = now() + interval '1 day' where id = ${id}`
+    assert.equal((await own.mutate('invites.cancel', { id })).status, 200)
+    assert.equal((await mem.post(`/api/invites/${token}/accept`)).status, 404)
+
+    // Invites are limited per sender: they mail any address.
+    await sql`insert into invites (id, board_id, email, token_hash, invited_by, expires_at)
+      select gen_random_uuid(), ${board.id}, 'x' || i || '@example.com', md5(random()::text) || i, (select user_id from members where id = ${`${board.id}:${memId}`}), now() + interval '1 day'
+      from generate_series(1, 20) i`
+    assert.equal((await mem.post(`/api/boards/${board.id}/invites`, { email: 'one-more@example.com' })).status, 429)
   })
 
   test('deleting a board takes everything on it, for every member', async () => {

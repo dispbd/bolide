@@ -1,5 +1,4 @@
 import { authModule, Sessions } from '@bolide/auth'
-import { cacheModule } from '@bolide/cache'
 import { bind, createApp, defineModule, type AppOptions } from '@bolide/core'
 import { dataModule, postgresSync, replicationSync, type SyncSource } from '@bolide/data/server'
 import { consoleTransport, mailModule, type MailTransport } from '@bolide/mail'
@@ -48,7 +47,6 @@ export function buildApp(o: BoardOptions, options: Partial<AppOptions> = {}) {
     modules: [
       CoreModule,
       authModule({ store: sessions }),
-      cacheModule(),
       storageModule({ driver: o.storage ?? memoryStorage() }),
       mailModule({ transport: o.mail ?? consoleTransport(), from: o.mailFrom ?? 'Board <noreply@board.example>' }),
       queueModule({ jobs: [SendMail, DeleteFiles, Digest, sweep], schedules: schedules(sweep), driver: o.queue ?? memoryQueue() }),

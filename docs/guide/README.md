@@ -10,6 +10,6 @@ Bolide is a Node.js and TypeScript framework for apps whose data is live: module
 6. [Offline](offline.md): what the client keeps, users on shared devices, limits.
 7. [Deployment](deployment.md): the build, settings, health routes, Postgres and its replication slots, Docker, Fly.io and Render.
 
-For a complete app that uses nearly every package, see [examples/board](../../examples/board), a team kanban board.
+For a complete app that uses most of the packages, see [examples/board](../../examples/board), a team kanban board.
 
 The code on these pages is checked: `npm run typecheck` typechecks each page's blocks together as one module, so the examples change when the packages do. Each package's README is the reference for everything the guide leaves out.

@@ -27,7 +27,7 @@ create table "lanes" (
   "id" uuid primary key,
   "board_id" uuid not null references "boards" ("id") on delete cascade,
   "name" text not null,
-  "position" real not null
+  "position" double precision not null
 );
 
 create table "cards" (
@@ -36,7 +36,7 @@ create table "cards" (
   "lane_id" uuid not null references "lanes" ("id") on delete cascade,
   "title" text not null,
   "description" text not null default '',
-  "position" real not null,
+  "position" double precision not null,
   "done" boolean not null default false,
   "assignee_id" uuid references "users" ("id") on delete set null,
   "due_date" date,
@@ -81,6 +81,20 @@ create table "sessions" (
   "expires_at" timestamptz
 );
 
+-- Failed sign-ins per email, for the login limit (src/server/accounts.ts). Not synced.
+create table "login_failures" (
+  "email" text primary key,
+  "count" integer not null,
+  "until" timestamptz not null
+);
+
+-- Who got the morning digest on which day, so a retried digest job skips them (src/server/jobs.ts). Not synced.
+create table "digests" (
+  "user_id" uuid not null references "users" ("id") on delete cascade,
+  "day" date not null,
+  primary key ("user_id", "day")
+);
+
 -- The read rules look memberships up by user and by board, and everything else by board.
 create index members_user on "members" ("user_id", "board_id");
 create index members_board on "members" ("board_id");
@@ -93,4 +107,5 @@ create index comments_card on "comments" ("card_id");
 create index attachments_board on "attachments" ("board_id");
 create index attachments_card on "attachments" ("card_id");
 create index invites_board on "invites" ("board_id");
+create index invites_sender on "invites" ("invited_by", "created_at");
 create index sessions_expires on "sessions" ("expires_at");

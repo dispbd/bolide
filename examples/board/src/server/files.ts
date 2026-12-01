@@ -27,8 +27,14 @@ export const upload = defineRoute({
     await storage.put(fileKey(id), file)
     // The row reaches every member's browser through the attachments shape.
     const name = file.name.slice(0, 200) || 'file'
-    await sql`insert into attachments (id, board_id, card_id, name, type, size, uploaded_by)
-      values (${id}, ${card.boardId}, ${params.cardId}, ${name}, ${file.type || 'application/octet-stream'}, ${file.size}, ${session.userId!})`
+    try {
+      await sql`insert into attachments (id, board_id, card_id, name, type, size, uploaded_by)
+        values (${id}, ${card.boardId}, ${params.cardId}, ${name}, ${file.type || 'application/octet-stream'}, ${file.size}, ${session.userId!})`
+    } catch (e) {
+      // The card was deleted meanwhile (or the database failed): don't leave the file behind.
+      await storage.delete(fileKey(id)).catch(() => {})
+      throw e
+    }
     return { id }
   },
 })

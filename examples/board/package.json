@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@bolide/auth": "0.0.0",
-    "@bolide/cache": "0.0.0",
     "@bolide/client": "0.0.0",
     "@bolide/core": "0.0.0",
     "@bolide/data": "0.0.0",

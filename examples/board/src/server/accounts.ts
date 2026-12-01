@@ -1,5 +1,4 @@
 import { authenticated, CurrentSession, hashPassword, verifyPassword } from '@bolide/auth'
-import { Cache } from '@bolide/cache'
 import { defineRoute, defineService, HttpError } from '@bolide/core'
 import * as v from 'valibot'
 import { Db } from './db.ts'
@@ -62,8 +61,12 @@ export const signUp = defineRoute({
   },
 })
 
-/** Five wrong passwords for an email lock it for 15 minutes. With Redis behind the cache, the count is shared by every instance. */
-const MAX_FAILURES = 5
+/**
+ * Five failed sign-ins for an email lock it for 15 minutes. Each attempt is counted before the password is checked,
+ * in one statement, so parallel guesses are counted too; a success clears the count. In Postgres, so every
+ * instance shares it.
+ */
+const MAX_ATTEMPTS = 5
 const dummyHash = hashPassword(crypto.randomUUID())
 
 export const logIn = defineRoute({
@@ -72,19 +75,20 @@ export const logIn = defineRoute({
   summary: 'Sign in',
   body: v.object({ email, password: v.string() }),
   response: UserBody,
-  inject: { users: Users, session: CurrentSession, cache: Cache },
-  handler: async ({ body }, { users, session, cache }) => {
-    const key = `login-failures:${body.email}`
-    const failures = (await cache.get<number>(key)) ?? 0
-    if (failures >= MAX_FAILURES) throw new HttpError(429, 'too many wrong passwords; try again in 15 minutes')
+  inject: { users: Users, session: CurrentSession, sql: Db },
+  handler: async ({ body }, { users, session, sql }) => {
+    const [{ count }] = await sql<[{ count: number }]>`
+      insert into login_failures (email, count, until) values (${body.email}, 1, now() + interval '15 minutes')
+      on conflict (email) do update set
+        count = case when login_failures.until <= now() then 1 else login_failures.count + 1 end,
+        until = case when login_failures.until <= now() then excluded.until else login_failures.until end
+      returning count`
+    if (count > MAX_ATTEMPTS) throw new HttpError(429, 'too many wrong passwords; try again in 15 minutes')
     const user = await users.byEmail(body.email)
     // Hash anyway when there is no such user, so the answer takes as long either way.
     const ok = await verifyPassword(body.password, user?.passwordHash ?? (await dummyHash))
-    if (!user || !ok) {
-      await cache.set(key, failures + 1, { ttl: '15m' })
-      throw new HttpError(401, 'wrong email or password')
-    }
-    await cache.delete(key)
+    if (!user || !ok) throw new HttpError(401, 'wrong email or password')
+    await sql`delete from login_failures where email = ${body.email}`
     await session.login(user.id)
     return publicUser(user)
   },

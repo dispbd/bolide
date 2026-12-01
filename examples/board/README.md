@@ -1,6 +1,6 @@
 # Board
 
-A team kanban board built with [Bolide](https://github.com/dispbd/bolide), as a real app would be: accounts, boards shared by invitation, lanes and cards that move live for everyone, comments, attached files, due dates and a morning mail with what is due. It uses nearly every package, so it is also the place to see how they fit together.
+A team kanban board built with [Bolide](https://github.com/dispbd/bolide), as a real app would be: accounts, boards shared by invitation, lanes and cards that move live for everyone, comments, attached files, due dates and a morning mail with what is due. It uses most of the packages, so it is also the place to see how they fit together.
 
 ```bash
 npm install
@@ -22,11 +22,11 @@ Without `MAIL_API_URL`, mail goes to the log, invite links included.
 | Part | Where | With |
 |---|---|---|
 | Tables, read rules, and every change to a board | `src/shared/schema.ts`, used by the server and the browser | `@bolide/data` |
-| Accounts: sign-up, sign-in, sign-out; five wrong passwords lock an email for 15 minutes | `src/server/accounts.ts` | `@bolide/auth`, `@bolide/cache` |
+| Accounts: sign-up, sign-in, sign-out; five failed sign-ins lock an email for 15 minutes | `src/server/accounts.ts` | `@bolide/auth`, an atomic counter in Postgres |
 | Sessions in Postgres, so restarts and several instances keep them | `src/server/sessions.ts` | `@bolide/auth`'s `SessionStore` |
-| Invites by mail: a one-time token, only its hash stored | `src/server/invites.ts` | `@bolide/mail`, `@bolide/queue` |
+| Invites by mail: a one-time token, only its hash stored; 20 a day per sender | `src/server/invites.ts` | `@bolide/mail`, `@bolide/queue` |
 | Files on cards: upload, download for members only, removed with their card | `src/server/files.ts`, `src/server/deletes.ts` | `@bolide/storage`, `onServer` |
-| The morning digest, in each person's language | `src/server/jobs.ts`, `src/server/i18n.ts` | `@bolide/queue` (cron), `@bolide/i18n` |
+| The morning digest, in each person's language; a retry skips who was already mailed | `src/server/jobs.ts`, `src/server/i18n.ts` | `@bolide/queue` (cron), `@bolide/i18n` |
 | The app: modules, health routes, OpenAPI at `/openapi.json` | `src/app.ts`, `src/server.ts` | `@bolide/core`, `@bolide/vite` |
 | The UI | `src/client/` | React, `@bolide/react`, `@bolide/client` |
 
@@ -53,4 +53,4 @@ The image applies migrations at start, keeps uploads in `/data/uploads` (a volum
 | `UPLOAD_DIR` | Where files go. For several instances, use `s3Storage` from `@bolide/storage` instead |
 | `REPLICATION_SLOT` | One per running instance (see the [deployment guide](https://github.com/dispbd/bolide/blob/main/docs/guide/deployment.md)) |
 
-Jobs are kept in Postgres (`postgresQueue`), so the digest runs once a day however many instances there are. The login limit counts in memory per instance; with several, give `cacheModule` a `redisStore`.
+Jobs are kept in Postgres (`postgresQueue`), so the digest runs once a day however many instances there are.

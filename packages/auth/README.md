@@ -75,6 +75,36 @@ const reset = defineRoute({
 
 Verifying an address is the same with `issue('verify-email', email, { ttl: '2d' })`, then marking the user verified when the link comes back.
 
+## Sign in with GitHub or Google
+
+```ts
+import { github, google, oauthModule } from '@bolide/auth'
+
+oauthModule({
+  providers: [
+    github({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
+    google({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }),
+  ],
+  inject: { users: Users },
+  imports: [usersModule],
+  // Find or create the user; the returned id is signed in.
+  signIn: async (profile, { users }) => {
+    const linked = await users.byAccount(profile.provider, profile.id)
+    if (linked) return linked.id
+    if (!profile.email) throw new HttpError(403, 'no verified email', undefined, 'no_email')
+    return (await users.createFromProfile(profile)).id
+  },
+  baseUrl: 'https://app.example.com',
+  failureRedirect: '/signin',
+})
+```
+
+A link to `/auth/github?next=/boards` starts the sign-in; the provider sends the browser back to `/auth/github/callback`, which signs the user in and goes to `next` (a path on this site; anything else becomes `/`). Register that callback URL with the provider. On failure the browser lands on `failureRedirect?error=` with `access_denied`, `invalid_state`, `provider_error` or the `code` of an `HttpError` that `signIn` threw.
+
+- The profile is `{ provider, id, email, name, avatarUrl }`. `email` is set only when the provider has verified it (for GitHub, the primary verified address). Link accounts by `provider` and `id`; linking by email lets anyone who controls an address at a provider take over an account with that address.
+- The `state` and a PKCE verifier are kept in the session store for 10 minutes, and the state also goes in a short-lived cookie, so a callback only works in the browser that started it, once.
+- `baseUrl` builds the callback URL; without it the request's origin is used, which is wrong behind a proxy that rewrites it. `providers` can be a service, to build them from config. `prefix` (default `/auth`) moves the routes. Other providers implement `OAuthProvider`.
+
 ## Guards
 
 `authenticated` sends 401 when nobody is signed in. Write other guards the same way:

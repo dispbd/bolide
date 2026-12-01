@@ -7,6 +7,7 @@ import * as v from 'valibot'
 import { membership } from '../shared/schema.ts'
 import { Users } from './accounts.ts'
 import { Db, Settings } from './db.ts'
+import { countUse } from './limits.ts'
 import { T } from './i18n.ts'
 
 const DAYS = 7
@@ -31,8 +32,9 @@ export const invite = defineRoute({
     const [board] = await sql<{ name: string }[]>`select b.name from boards b join members m on m.board_id = b.id where b.id = ${params.boardId} and m.user_id = ${userId}`
     if (!board) throw new HttpError(404, 'no such board')
     // Invites send mail to any address with the board's and the sender's names in it, so they are limited.
-    const [{ sent }] = await sql<[{ sent: number }]>`select count(*)::int as sent from invites where invited_by = ${userId} and created_at > now() - interval '1 day'`
-    if (sent >= INVITES_PER_DAY) throw new HttpError(429, `at most ${INVITES_PER_DAY} invites a day`)
+    // Counted per mail sent, whatever happens to the invite after, and before anything else, so parallel requests count too.
+    const sent = await countUse(sql, `invites:${userId}`, '1 day')
+    if (sent > INVITES_PER_DAY) throw new HttpError(429, `at most ${INVITES_PER_DAY} invites a day`)
     const [already] = await sql`select 1 from members m join users u on u.id = m.user_id where m.board_id = ${params.boardId} and u.email = ${body.email}`
     if (already) throw new HttpError(409, 'they are already on this board')
     const inviter = (await users.find(userId))!

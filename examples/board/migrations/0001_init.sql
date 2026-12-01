@@ -81,9 +81,9 @@ create table "sessions" (
   "expires_at" timestamptz
 );
 
--- Failed sign-ins per email, for the login limit (src/server/accounts.ts). Not synced.
-create table "login_failures" (
-  "email" text primary key,
+-- Counters for the login and invite limits (src/server/limits.ts). Not synced.
+create table "limits" (
+  "key" text primary key,
   "count" integer not null,
   "until" timestamptz not null
 );
@@ -107,5 +107,4 @@ create index comments_card on "comments" ("card_id");
 create index attachments_board on "attachments" ("board_id");
 create index attachments_card on "attachments" ("card_id");
 create index invites_board on "invites" ("board_id");
-create index invites_sender on "invites" ("invited_by", "created_at");
 create index sessions_expires on "sessions" ("expires_at");

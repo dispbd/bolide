@@ -2,6 +2,7 @@ import { authenticated, CurrentSession, hashPassword, verifyPassword } from '@bo
 import { defineRoute, defineService, HttpError } from '@bolide/core'
 import * as v from 'valibot'
 import { Db } from './db.ts'
+import { countUse, resetUses } from './limits.ts'
 import { T } from './i18n.ts'
 
 export interface User {
@@ -77,18 +78,14 @@ export const logIn = defineRoute({
   response: UserBody,
   inject: { users: Users, session: CurrentSession, sql: Db },
   handler: async ({ body }, { users, session, sql }) => {
-    const [{ count }] = await sql<[{ count: number }]>`
-      insert into login_failures (email, count, until) values (${body.email}, 1, now() + interval '15 minutes')
-      on conflict (email) do update set
-        count = case when login_failures.until <= now() then 1 else login_failures.count + 1 end,
-        until = case when login_failures.until <= now() then excluded.until else login_failures.until end
-      returning count`
+    const key = `login:${body.email}`
+    const count = await countUse(sql, key, '15 minutes')
     if (count > MAX_ATTEMPTS) throw new HttpError(429, 'too many wrong passwords; try again in 15 minutes')
     const user = await users.byEmail(body.email)
     // Hash anyway when there is no such user, so the answer takes as long either way.
     const ok = await verifyPassword(body.password, user?.passwordHash ?? (await dummyHash))
     if (!user || !ok) throw new HttpError(401, 'wrong email or password')
-    await sql`delete from login_failures where email = ${body.email}`
+    await resetUses(sql, key)
     await session.login(user.id)
     return publicUser(user)
   },

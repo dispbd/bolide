@@ -256,10 +256,11 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     assert.equal((await own.mutate('invites.cancel', { id })).status, 200)
     assert.equal((await mem.post(`/api/invites/${token}/accept`)).status, 404)
 
-    // Invites are limited per sender: they mail any address.
-    await sql`insert into invites (id, board_id, email, token_hash, invited_by, expires_at)
-      select gen_random_uuid(), ${board.id}, 'x' || i || '@example.com', md5(random()::text) || i, (select user_id from members where id = ${`${board.id}:${memId}`}), now() + interval '1 day'
-      from generate_series(1, 20) i`
+    // Invites are limited per sender, counted per mail: cancelling one doesn't give it back.
+    await sql`insert into limits (key, count, until) values (${`invites:${memId}`}, 19, now() + interval '1 day')`
+    const last = await mem.post(`/api/boards/${board.id}/invites`, { email: 'twentieth@example.com' })
+    assert.equal(last.status, 201)
+    assert.equal((await mem.mutate('invites.cancel', { id: ((await last.json()) as { id: string }).id })).status, 200)
     assert.equal((await mem.post(`/api/boards/${board.id}/invites`, { email: 'one-more@example.com' })).status, 429)
   })
 

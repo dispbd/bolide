@@ -78,6 +78,11 @@ const revokedKey = (userId: string) => `revoked:${userId}`
 /** Ends every session of a user, from anywhere: after a password reset, or from an admin screen. */
 export interface UserSessions {
   revoke(userId: string): Promise<void>
+  /**
+   * Starts a session for `userId` without a request and returns its `Cookie` header value (`sid=...`):
+   * for tests, or a sign-in link that a route finishes. Inside a request, use `CurrentSession.login`.
+   */
+  issue(userId: string, data?: SessionData): Promise<string>
 }
 
 export const UserSessions = defineService({
@@ -86,6 +91,13 @@ export const UserSessions = defineService({
   factory: ({ store, settings }): UserSessions => ({
     // Kept as long as a session can live: older sessions have expired anyway.
     revoke: (userId) => store.set(revokedKey(userId), String(Date.now()), settings.ttl),
+    async issue(userId, data = {}) {
+      if (typeof userId !== 'string' || !userId) throw new BolideError('issue() needs a non-empty user id string.')
+      const token = randomBytes(32).toString('base64url')
+      const stored: Stored = { userId, data, expiresAt: Date.now() + settings.ttl, since: Date.now() }
+      await store.set(hashToken(token), JSON.stringify(stored), settings.ttl)
+      return `${settings.cookie.name}=${token}`
+    },
   }),
 })
 

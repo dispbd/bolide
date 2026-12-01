@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$root"
 npm run build --silent
-npm pack -w @bolide/core -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/mail -w @bolide/storage -w @bolide/i18n -w @bolide/data -w @bolide/client -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite --pack-destination "$work" --silent >/dev/null
+npm pack -w @bolide/core -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/mail -w @bolide/storage -w @bolide/i18n -w @bolide/data -w @bolide/client -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite -w @bolide/testing --pack-destination "$work" --silent >/dev/null
 node packages/cli/bin/bolide.mjs create "$work/app" >/dev/null
 cd "$work/app"
 node -e "
@@ -29,6 +29,7 @@ p.dependencies['@bolide/vue'] = tgz('vue')
 p.dependencies['@bolide/svelte'] = tgz('svelte')
 p.dependencies['@bolide/solid'] = tgz('solid')
 p.dependencies['@bolide/vite'] = tgz('vite')
+p.devDependencies['@bolide/testing'] = tgz('testing')
 fs.writeFileSync('package.json', JSON.stringify(p, null, 2))
 "
 npm install --silent
@@ -117,6 +118,12 @@ const { Storage, storageModule } = await import('@bolide/storage')
 const st = await createApp({ modules: [storageModule()], logger: createLogger({ level: 'error' }) })
 await st.get(Storage).put('a/b.txt', 'hi')
 if ((await st.get(Storage).text('a/b.txt')) !== 'hi') process.exit(1)
+const { testClient, waitFor } = await import('@bolide/testing')
+const { UserSessions } = await import('@bolide/auth')
+const signedIn = await createApp({ modules: [authModule()], use: [Sessions], logger: createLogger({ level: 'error' }) })
+const tc = testClient(signedIn)
+tc.setCookie(await signedIn.get(UserSessions).issue('ann'))
+if (!tc.cookies.get('sid') || (await waitFor(() => 1)) !== 1) process.exit(1)
 "
 npm test --silent
 

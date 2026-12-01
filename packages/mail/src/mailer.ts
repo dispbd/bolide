@@ -29,14 +29,19 @@ export interface OutgoingMail extends Omit<MailMessage, 'to' | 'cc' | 'bcc' | 'f
   from: string
 }
 
+export interface SendOptions {
+  /** Abandons the send (a job's `ctx.signal`). Transports that can stop, such as the HTTP ones, do. */
+  signal?: AbortSignal
+}
+
 /** Delivers a checked message. Return the provider's message id when there is one. */
 export interface MailTransport {
-  send(mail: OutgoingMail): Promise<{ id?: string } | void>
+  send(mail: OutgoingMail, options?: SendOptions): Promise<{ id?: string } | void>
 }
 
 export interface Mailer {
   /** Checks the message, fills in `from`, and hands it to the transport. */
-  send(message: MailMessage): Promise<{ id?: string }>
+  send(message: MailMessage, options?: SendOptions): Promise<{ id?: string }>
 }
 
 // Loose on purpose: real validation is the mail server's job. This catches typos and header injection,
@@ -86,9 +91,10 @@ export const Mailer = defineService<Mailer>({
 
 function createMailer(transport: MailTransport, log: Logger, from?: string): Mailer {
   return {
-    async send(message) {
+    async send(message, options) {
       const mail = prepareMail(message, from)
-      const result = (await transport.send(mail)) ?? {}
+      options?.signal?.throwIfAborted()
+      const result = (await transport.send(mail, options)) ?? {}
       log.debug('mail sent', { to: mail.to.length + mail.cc.length + mail.bcc.length, subject: mail.subject, id: result.id })
       return result
     },

@@ -15,6 +15,13 @@ export const shapeMessage = (table: string, op: 'insert' | 'update' | 'delete', 
 })
 
 export const upToDate = { headers: { control: 'up-to-date' } }
+/**
+ * Why a client must load a shape again: `handle` (its handle is for another shape, or the rule gives other SQL
+ * now), `expired` (its offset is older than the changes kept), `truncate` (the table was truncated), `rule`
+ * (a row that a `query(...)` in the rule reads changed in a way that matters).
+ */
+export type RefetchReason = 'handle' | 'expired' | 'truncate' | 'rule'
+
 export const mustRefetch = [{ headers: { control: 'must-refetch' } }]
 
 /**
@@ -47,8 +54,8 @@ export function shapeHandle(base: string, protocol: URLSearchParams) {
     json: shapeResponse(load ? fresh() : (given ?? '')),
     /** False when the client's handle is for another shape, or for this one under a rule that has changed since. */
     valid: load || (given?.startsWith(`${base}-`) ?? false),
-    /** Tells the client to load the shape again, under a new handle. */
-    refetch: () => shapeResponse(fresh())(mustRefetch, {}, 409),
+    /** Tells the client to load the shape again, under a new handle; `reason` goes in a header, for the log. */
+    refetch: (reason: RefetchReason) => shapeResponse(fresh())(mustRefetch, { 'bolide-refetch': reason }, 409),
   }
 }
 

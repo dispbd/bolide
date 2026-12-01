@@ -90,6 +90,13 @@ describe('SQL', () => {
     assert.throws(() => schemaSql([todos]), /references "users", which is not in the list/)
   })
 
+  test('a nullable column can default to null', () => {
+    const tasks = defineTable('tasks', { id: t.uuid().primaryKey(), dueAt: t.timestamp().nullable().default(null), note: t.json<{ a: number }>().nullable().default(null) })
+    assert.match(schemaSql([tasks]), /"due_at" timestamptz default null,\n  "note" jsonb default null/)
+    assert.deepEqual(withDefaults(tasks, { id: 'x' }), { id: 'x', dueAt: null, note: null })
+    assert.throws(() => t.text().default(null as never), /not nullable. Call .nullable\(\) first/)
+  })
+
   test('onDelete goes into the foreign key', () => {
     const lists = defineTable('lists', { id: t.uuid().primaryKey() })
     const items = defineTable('items', {

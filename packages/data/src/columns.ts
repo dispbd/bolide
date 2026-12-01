@@ -52,9 +52,10 @@ export class Column<T, N extends boolean = false, O extends boolean = false, P e
   nullable(): Column<T, true, true, P> {
     return this.with({ nullable: true }) as never
   }
-  /** Inserts may leave the column out; it then gets `value`. */
-  default(value: T): Column<T, N, true, P> {
-    const why = this.def.check(value)
+  /** Inserts may leave the column out; it then gets `value` (which may be `null` on a nullable column). */
+  default(value: N extends true ? T | null : T): Column<T, N, true, P> {
+    if (value === null && !this.def.nullable) throw new TypeError('default null: the column is not nullable. Call .nullable() first.')
+    const why = value === null ? undefined : this.def.check(value)
     if (why) throw new TypeError(`default ${JSON.stringify(value)}: ${why}`)
     return this.with({ default: { value } }) as never
   }

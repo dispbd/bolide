@@ -96,3 +96,8 @@ defineMutator({
     transaction.afterCommit(() => {})
   },
 })
+
+// A nullable column may default to null; another may not.
+defineTable('withNullDefault', { id: t.uuid().primaryKey(), dueAt: t.timestamp().nullable().default(null) })
+// @ts-expect-error not nullable
+t.text().default(null)

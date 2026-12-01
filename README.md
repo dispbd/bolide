@@ -30,6 +30,8 @@ An experimental Node.js/TypeScript framework that combines:
 | [`@bolide/client`](packages/client) | Browser store synced with shapes; optimistic mutations with rollback; offline mode with IndexedDB. |
 | [`@bolide/react`](packages/react) | React hooks: `useShape`, `useRow`, `useMutation`. |
 | [`@bolide/vue`](packages/vue) | Vue composables: `useShape`, `useRow`, `useMutation`. |
+| [`@bolide/svelte`](packages/svelte) | Svelte stores (Svelte 4 and 5): `db.shape`, `db.row`, `db.mutation`. |
+| [`@bolide/solid`](packages/solid) | Solid signals: `createShape`, `createRow`, `createMutation`. |
 
 ## Roadmap
 

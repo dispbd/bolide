@@ -56,6 +56,30 @@ describe('postgresQueue', () => {
     await app.close()
   })
 
+  test('a job enqueued in a transaction exists only if it commits, and runs after the commit', async () => {
+    const Note = defineJob({ name: 'note', handler: () => {} })
+    const app = await createApp({ modules: [queueModule({ jobs: [Note], driver: postgresQueue(sql, { table }), pollInterval: '50ms' })], logger: quiet })
+    const queue = app.get(Queue)
+    const count = async (key: string) => (await sql.unsafe(`select count(*)::int as n from ${table} where key = $1`, [key]))[0]!.n
+    await sql
+      .begin(async (tx) => {
+        await queue.enqueue(Note, undefined, { key: 'rolled-back', tx: { afterCommit: () => {}, sql: tx } })
+        assert.equal(await count('rolled-back'), 0, 'not visible outside the transaction')
+        throw new Error('roll back')
+      })
+      .catch(() => {})
+    assert.equal(await count('rolled-back'), 0)
+    const effects: (() => unknown)[] = []
+    await sql.begin(async (tx) => {
+      assert.ok(await queue.enqueue(Note, undefined, { key: 'kept', tx: { afterCommit: (fn) => void effects.push(fn), sql: tx } }))
+    })
+    assert.equal(await count('kept'), 1)
+    for (const fn of effects) await fn()
+    await queue.idle()
+    assert.equal((await sql.unsafe(`select status from ${table} where key = 'kept'`))[0]!.status, 'done')
+    await app.close()
+  })
+
   test('rejects table names that are not plain identifiers', () => {
     assert.throws(() => postgresQueue(sql, { table: 'jobs; drop table x' }), /plain identifier/)
   })

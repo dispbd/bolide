@@ -83,3 +83,16 @@ defineShape('todos.badParams', todos, {
   // @ts-expect-error params.priority is a number, title a string
   where: ({ params }) => ({ title: params.priority }),
 })
+
+// onServer bodies always have the transaction; shared mutators may not (the browser has none).
+onServer(defineMutator({ name: 'todos.effects', input: z.object({}), run: () => {} }), {
+  run: ({ transaction }) => transaction.afterCommit(() => {}),
+})
+defineMutator({
+  name: 'todos.shared',
+  input: z.object({}),
+  run: ({ transaction }) => {
+    // @ts-expect-error undefined in the browser
+    transaction.afterCommit(() => {})
+  },
+})

@@ -11,6 +11,11 @@ export interface NewMessage {
   key?: string
 }
 
+/** A transaction's SQL runner (postgres.js `unsafe`). */
+export interface TransactionSql {
+  unsafe(query: string, params?: unknown[]): PromiseLike<readonly Record<string, unknown>[]>
+}
+
 export interface QueueMessage {
   id: string
   job: string
@@ -27,6 +32,11 @@ export interface QueueMessage {
 export interface QueueDriver {
   /** Returns the message id, or undefined when `key` was already used. */
   push(message: NewMessage): Promise<string | undefined>
+  /**
+   * Stores the message through `sql`, a transaction of the app's own database, so it exists only if that
+   * transaction commits. Drivers that keep messages elsewhere leave it out; `enqueue` then pushes after the commit.
+   */
+  pushIn?(sql: TransactionSql, message: NewMessage): Promise<string | undefined>
   /** Claims the oldest due message among `jobs` for `lease` ms and counts the attempt. */
   reserve(jobs: readonly string[], lease: number): Promise<QueueMessage | undefined>
   complete(id: string): Promise<void>

@@ -1,6 +1,6 @@
 import { BolideError, defineModule, defineRoute, defineService, defineValue, HttpError, Log, type AnyService, type Deps, type Module, type Resolved, type Service } from '@bolide/core'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
-import { checkInput, MutatorError, type AnyMutator, type MutatorContext } from '../mutator.ts'
+import { checkInput, MutatorError, type AnyMutator, type MutatorContext, type Transaction } from '../mutator.ts'
 import type { AnyShapeDefinition } from '../shape.ts'
 import type { AnyTable } from '../table.ts'
 import type { SqlClient } from './migrate.ts'
@@ -12,7 +12,7 @@ export interface ServerMutator<M extends AnyMutator = AnyMutator, D extends Deps
   readonly kind: 'server-mutator'
   readonly mutator: M
   readonly inject: D
-  run(ctx: MutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>): Promise<void> | void
+  run(ctx: ServerMutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>): Promise<void> | void
 }
 
 /**
@@ -28,10 +28,13 @@ export interface ServerMutator<M extends AnyMutator = AnyMutator, D extends Deps
  */
 export function onServer<M extends AnyMutator, D extends Deps = {}>(
   mutator: M,
-  options: { inject?: D; run: (ctx: MutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>) => Promise<void> | void },
+  options: { inject?: D; run: (ctx: ServerMutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>) => Promise<void> | void },
 ): ServerMutator<M, D> {
   return Object.freeze({ kind: 'server-mutator', mutator, inject: options.inject ?? ({} as D), run: options.run })
 }
+
+/** What an `onServer` body gets: the mutator's context, always with the transaction. */
+export type ServerMutatorContext<I> = MutatorContext<I> & { side: 'server'; transaction: Transaction }
 
 export interface DataModuleOptions {
   /** A postgres.js client (or anything with `unsafe` and `begin`). A token works too, to share the app's client. */
@@ -163,6 +166,7 @@ export function dataModule(options: DataModuleOptions): Module {
       if (!entry) throw new HttpError(404, `no mutator "${body.name}"`, undefined, 'unknown_mutator')
       try {
         const input = await checkInput(entry.mutator, body.input)
+        const effects: (() => unknown)[] = []
         const txid = await sql.begin(async (tx) => {
           // A repeat of an applied mutation waits here for the first one to commit, then gets its txid.
           const fresh = await tx.unsafe(`insert into bolide_mutations (id, name) values ($1, $2) on conflict (id) do nothing returning id`, [body.id, body.name])
@@ -171,13 +175,21 @@ export function dataModule(options: DataModuleOptions): Module {
             if (done?.name !== body.name) throw new MutatorError('conflict', `mutation id ${body.id} was already used by "${String(done?.name)}".`)
             return String(done.txid)
           }
-          const ctx = { tx: postgresTx(tx, tables), input, side: 'server' as const, userId }
+          const transaction = { afterCommit: (fn: () => unknown) => void effects.push(fn), sql: tx }
+          const ctx = { tx: postgresTx(tx, tables), input, side: 'server' as const, userId, transaction }
           if (entry.server) await entry.server.run(ctx, deps[body.name] as never)
           else await entry.mutator.run(ctx)
           const [{ txid }] = (await tx.unsafe(`select pg_current_xact_id()::xid::text as txid`)) as [{ txid: string }]
           await tx.unsafe(`update bolide_mutations set txid = $2 where id = $1`, [body.id, txid])
           return txid
         })
+        for (const fn of effects) {
+          try {
+            await fn()
+          } catch (e) {
+            log.error('afterCommit failed', { mutator: body.name, err: e })
+          }
+        }
         return { txid }
       } catch (e) {
         if (e instanceof MutatorError) {

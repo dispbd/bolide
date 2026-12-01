@@ -41,6 +41,7 @@ await listen(app, { port: 3000 })
 - **Encapsulation like Nest.js.** A module sees its own providers, the exports of the modules it imports, and global modules.
 - **Any Standard Schema library** validates params, query, body and config: zod, zod/mini, Valibot, ArkType.
 - **Runs anywhere `fetch` does.** `app.fetch` is a standard handler; `@bolide/core/node` adds `listen()` with graceful shutdown, and `nodeHandler()` to mount an app in another Node server.
+- **Health routes for orchestrators.** `createApp({ health: true })` serves `GET /health` (liveness) and `GET /health/ready`, which runs each service's `healthCheck` and answers 503 when one fails or the app is closing.
 - **Testable.** `createApp({ overrides: [override(Db, { useValue: fake })], env: {...} })`.
 
 ## Middleware and guards

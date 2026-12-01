@@ -25,6 +25,12 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     await admin.end()
   })
 
+  test('the readiness route checks the database', async () => {
+    const res = await app.fetch(new Request('http://test/health/ready'))
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { status: 'ok', checks: { 'data database': 'ok' } })
+  })
+
   test('a new browser gets a user, which it keeps', async () => {
     const first = await app.fetch(new Request('http://test/api/me'))
     assert.equal(first.status, 200)

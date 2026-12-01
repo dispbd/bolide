@@ -171,6 +171,29 @@ export class Container {
     if (errors.length) throw new AggregateError(errors, 'some services failed to stop')
   }
 
+  /** Runs every started singleton's healthCheck, all at once; each one fails after `timeout` ms. */
+  async check(timeout: number): Promise<{ name: string; error?: unknown }[]> {
+    if (this.state !== 'started') return [{ name: 'app', error: new Error(`the app is ${this.state}`) }]
+    const checks = this.initOrder.flatMap((s) => {
+      const check = this.effective(s).healthCheck
+      return check ? [{ name: s.name, run: () => check(this.singletons.get(s)) }] : []
+    })
+    return Promise.all(
+      checks.map(async ({ name, run }) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer in ${timeout} ms`)), timeout)))
+        try {
+          await Promise.race([run(), late])
+          return { name }
+        } catch (error) {
+          return { name, error }
+        } finally {
+          clearTimeout(timer)
+        }
+      }),
+    )
+  }
+
   /** A per-request resolver. Request-scoped services are created lazily and disposed together. */
   createScope(seed?: ReadonlyMap<AnyService, unknown>): RequestScope {
     return new RequestScope(this, seed)
@@ -186,7 +209,7 @@ export class Container {
     const o = this.replaced.get(s) ?? this.bound.get(s)
     if (!o) return s
     if ('useService' in o) return o.useService
-    return { ...s, inject: {}, factory: () => o.useValue, onInit: undefined, onDestroy: undefined }
+    return { ...s, inject: {}, factory: () => o.useValue, onInit: undefined, onDestroy: undefined, healthCheck: undefined }
   }
 
   private async instantiate(s: AnyService, path: AnyService[]): Promise<unknown> {

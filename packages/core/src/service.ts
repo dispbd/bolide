@@ -20,6 +20,7 @@ export interface Service<T, D extends Deps = Deps> {
   factory(deps: Resolved<D>): T | Promise<T>
   onInit?(instance: T): void | Promise<void>
   onDestroy?(instance: T): void | Promise<void>
+  healthCheck?(instance: T): void | Promise<void>
 }
 
 export interface ServiceOptions<T, D extends Deps> {
@@ -33,6 +34,11 @@ export interface ServiceOptions<T, D extends Deps> {
   onInit?: (instance: T) => void | Promise<void>
   /** Runs on shutdown, in reverse init order. */
   onDestroy?: (instance: T) => void | Promise<void>
+  /**
+   * Whether the service can do its job now (its database answers, say): throw if not. The app's readiness route
+   * runs it (see `health` in `createApp`); keep it cheap.
+   */
+  healthCheck?: (instance: T) => void | Promise<void>
 }
 
 /**
@@ -56,6 +62,7 @@ export function defineService<T, D extends Deps = {}>(options: ServiceOptions<T,
     factory: options.factory,
     onInit: options.onInit,
     onDestroy: options.onDestroy,
+    healthCheck: options.healthCheck,
   }
 }
 

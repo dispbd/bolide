@@ -17,7 +17,8 @@
     "test:core": "LOG_LEVEL=warn tsx --conditions=bolide-source --test packages/*/test/*.test.ts",
     "build": "npm run build -w @bolide/core && npm run build -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/storage -w @bolide/i18n -w @bolide/data && npm run build -w @bolide/mail -w @bolide/client && npm run build -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite",
     "pretest": "npm run build",
-    "pack:check": "bash scripts/pack-check.sh"
+    "pack:check": "bash scripts/pack-check.sh",
+    "docker:check": "bash scripts/docker-check.sh"
   },
   "dependencies": {
     "@electric-sql/client": "^1.5.28",

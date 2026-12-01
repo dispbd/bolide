@@ -128,13 +128,15 @@ export function dataModule(options: DataModuleOptions): Module {
   const allDeps = defineService({ name: 'data mutators', inject: serverDeps, factory: (d) => d as Record<string, Record<string, unknown>> })
 
   const Setup = defineService({
-    name: 'data setup',
+    name: 'data database',
     inject: { sql: sqlToken },
     factory: ({ sql }) => sql,
     // Idempotency records: one row per applied mutation id, with its txid.
     onInit: async (sql) => {
       await sql.unsafe(`create table if not exists bolide_mutations (id uuid primary key, name text not null, txid text, created_at timestamptz not null default now())`)
     },
+    // For the app's readiness route (`health` in createApp).
+    healthCheck: async (sql) => void (await sql.unsafe('select 1')),
   })
 
   // The sync source starts with the app, so a database that can't serve shapes fails at boot.

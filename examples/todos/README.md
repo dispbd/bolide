@@ -29,7 +29,14 @@ Shapes are served from Postgres alone. With `wal_level=logical` (as in `docker-c
 ## Production
 
 ```bash
-npm run build                                # dist/client (the page) and dist/server (serves the app and the page)
-DATABASE_URL=... npm run db:migrate
-DATABASE_URL=... PORT=3000 npm start
+docker compose up -d --build   # the app's image and Postgres: http://localhost:3000
 ```
+
+Or without Docker:
+
+```bash
+npm run build                                # dist/client (the page) and dist/server (serves the app and the page)
+DATABASE_URL=... MIGRATE=true PORT=3000 npm start
+```
+
+`GET /health` and `GET /health/ready` are there for load balancers. The [deployment guide](https://github.com/dispbd/bolide/blob/main/docs/guide/deployment.md) covers the settings, Postgres and its replication slots, a VPS, Fly.io and Render.

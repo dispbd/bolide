@@ -100,17 +100,12 @@ export async function createApp(options: AppOptions): Promise<App> {
   const health = options.health ? serveHealth(http.routes, options.health === true ? {} : options.health, container, log) : undefined
   await container.start()
   return {
-    fetch: health ? (request) => health(request) ?? http.fetch(request) : (request) => http.fetch(request),
+    fetch: health ? (request) => health.handle(request) ?? http.fetch(request) : (request) => http.fetch(request),
     get: (service) => container.get(service),
     routes: http.routes,
-    otherPaths: [...(openapi ? [openapi.path ?? '/openapi.json'] : []), ...(health ? healthPaths(options.health) : [])],
+    otherPaths: [...(openapi ? [openApiPath(openapi)] : []), ...(health?.paths ?? [])],
     close: () => container.stop(),
   }
-}
-
-function healthPaths(health: AppOptions['health']) {
-  const live = (health === true || !health ? undefined : health.path) ?? '/health'
-  return [live, `${live}/ready`]
 }
 
 function serveHealth(routes: readonly RouteInfo[], options: HealthOptions, container: Container, log: () => Logger) {
@@ -124,7 +119,7 @@ function serveHealth(routes: readonly RouteInfo[], options: HealthOptions, conta
   const timeout = toMs(options.timeout ?? '2s')
   const failing = new Set<string>()
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
-  return (request: Request): Promise<Response> | undefined => {
+  const handle = (request: Request): Promise<Response> | undefined => {
     if (request.method !== 'GET' && request.method !== 'HEAD') return undefined
     const path = new URL(request.url).pathname
     if (path === live) return Promise.resolve(json({ status: 'ok' }))
@@ -143,6 +138,7 @@ function serveHealth(routes: readonly RouteInfo[], options: HealthOptions, conta
       return json({ status: ok ? 'ok' : 'unavailable', checks }, ok ? 200 : 503)
     })
   }
+  return { paths: [live, ready], handle }
 }
 
 function defaultLogger(env: Env) {
@@ -153,12 +149,14 @@ function defaultLogger(env: Env) {
   return createLogger({ level, format })
 }
 
+const openApiPath = (options: OpenApiOptions) => options.path ?? '/openapi.json'
+
 /**
  * Answers GET requests for the document before the router runs, so the document path
  * wins over a param route that would also match it (e.g. `GET /:slug`).
  */
 function serveOpenApi(routes: readonly RouteInfo[], options: OpenApiOptions) {
-  const path = options.path ?? '/openapi.json'
+  const path = openApiPath(options)
   if (!path.startsWith('/')) throw new BolideError(`openapi.path must start with "/", got "${path}".`)
   const taken = routes.find((r) => r.method === 'GET' && r.path === path)
   if (taken) throw new BolideError(`openapi.path "${path}" is also a route in module "${taken.module}". Pick another path.`)

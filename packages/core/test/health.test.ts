@@ -77,4 +77,18 @@ describe('health', () => {
     await assert.rejects(createApp({ modules: [defineModule({ name: 'm', routes: [route] })], health: true, logger }), (e) => e instanceof BolideError && /health route "\/health\/ready" is also a route in module "m"/.test(e.message))
     await assert.rejects(createApp({ modules: [], health: { path: 'health' }, logger }), /must start with "\/"/)
   })
+
+  test('otherPaths lists the health and OpenAPI paths that are served, for tools that sit in front of the app', async () => {
+    const { logger } = setup()
+    const info = { title: 't', version: '1' }
+    const custom = await createApp({ modules: [], health: { path: '/healthz' }, openapi: { info, path: '/docs.json' }, logger })
+    assert.deepEqual(custom.otherPaths, ['/docs.json', '/healthz', '/healthz/ready'])
+    await custom.close()
+    const defaults = await createApp({ modules: [], health: true, openapi: { info }, logger })
+    assert.deepEqual(defaults.otherPaths, ['/openapi.json', '/health', '/health/ready'])
+    await defaults.close()
+    const none = await createApp({ modules: [], logger })
+    assert.deepEqual(none.otherPaths, [])
+    await none.close()
+  })
 })

@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
 import { createApp, createLogger, defineModule, defineRoute, HttpError, type LogRecord } from '@bolide/core'
-import { authenticated, authModule, CurrentSession, hashPassword, memorySessionStore, needsRehash, Sessions, UserSessions, verifyPassword } from '../src/index.ts'
+import { authenticated, authModule, CurrentSession, hashPassword, memorySessionStore, needsRehash, OneTimeTokens, Sessions, UserSessions, verifyPassword } from '../src/index.ts'
 
 describe('passwords', () => {
   test('hash and verify, with salts and a self-describing format', async () => {
@@ -204,3 +204,22 @@ describe('sessions', () => {
 function toMinutes(n: number) {
   return n * 60_000
 }
+
+describe('one-time tokens', () => {
+  test('a token names its subject for one purpose, once, until it expires', async () => {
+    const store = memorySessionStore()
+    const app = await createApp({ modules: [authModule({ store })], logger: quiet })
+    const tokens = app.get(OneTimeTokens)
+    const t1 = await tokens.issue('reset-password', 'user-1', { ttl: '1h' })
+    assert.match(t1, /^[\w-]{43}$/)
+    assert.equal(await tokens.consume('verify-email', t1), undefined, 'another purpose')
+    assert.equal(await tokens.consume('reset-password', t1), 'user-1')
+    assert.equal(await tokens.consume('reset-password', t1), undefined, 'used up')
+    assert.equal(await tokens.consume('reset-password', 'garbage'), undefined)
+    const t2 = await tokens.issue('verify-email', 'ann@x.io', { ttl: 1 })
+    await new Promise((r) => setTimeout(r, 5))
+    assert.equal(await tokens.consume('verify-email', t2), undefined, 'expired')
+    await assert.rejects(tokens.issue('bad purpose', 'x', { ttl: '1h' }), /must be a word/)
+    await app.close()
+  })
+})

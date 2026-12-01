@@ -46,6 +46,35 @@ The check compares `Origin` with the host in the request URL, so a proxy must pa
 
 `hashPassword(pw)` returns `scrypt$N$r$p$salt$hash` (default N = 2^15). `verifyPassword(pw, hash)` compares in constant time and treats a malformed hash as a mismatch. When you raise the cost, `needsRehash(hash)` tells you to store a fresh hash after the next successful login.
 
+## Links by mail
+
+`OneTimeTokens` makes the tokens for "confirm your address" and "reset your password" links: `issue(purpose, subject, { ttl })` returns a 256-bit token, and `consume(purpose, token)` gives back the subject once, while it lives. The session store keeps a hash of it.
+
+```ts
+const forgot = defineRoute({
+  method: 'POST', path: '/password/forgot', body: z.object({ email: z.email() }),
+  inject: { users: Users, tokens: OneTimeTokens, queue: Queue },
+  handler: async ({ body }, { users, tokens, queue }) => {
+    const user = await users.byEmail(body.email)
+    // The same answer either way, so the form doesn't tell who has an account.
+    if (user) await queue.enqueue(SendReset, { email: user.email, token: await tokens.issue('reset-password', user.id, { ttl: '1h' }) })
+    return { ok: true }
+  },
+})
+const reset = defineRoute({
+  method: 'POST', path: '/password/reset', body: z.object({ token: z.string(), password: z.string().min(8) }),
+  inject: { users: Users, tokens: OneTimeTokens, sessions: UserSessions },
+  handler: async ({ body }, { users, tokens, sessions }) => {
+    const userId = await tokens.consume('reset-password', body.token)
+    if (!userId) throw new HttpError(400, 'this link has expired; ask for a new one')
+    await users.setPassword(userId, await hashPassword(body.password))
+    await sessions.revoke(userId) // whoever had the old password is signed out
+  },
+})
+```
+
+Verifying an address is the same with `issue('verify-email', email, { ttl: '2d' })`, then marking the user verified when the link comes back.
+
 ## Guards
 
 `authenticated` sends 401 when nobody is signed in. Write other guards the same way:

@@ -14,6 +14,7 @@ import {
   type Service,
 } from '@bolide/core'
 import { SessionStore } from './store.ts'
+import { OneTimeTokens } from './tokens.ts'
 
 export type SessionData = Record<string, unknown>
 
@@ -297,7 +298,7 @@ export function authModule(options: AuthModuleOptions = {}): Module {
     name: 'auth',
     global: true,
     imports: options.imports,
-    providers: [storeProvider, bind(AuthSettings, { useValue: settings }), State, CurrentSession, UserSessions, StoreSetup],
-    exports: [CurrentSession, SessionStore, AuthSettings, State, UserSessions],
+    providers: [storeProvider, bind(AuthSettings, { useValue: settings }), State, CurrentSession, UserSessions, OneTimeTokens, StoreSetup],
+    exports: [CurrentSession, SessionStore, AuthSettings, State, UserSessions, OneTimeTokens],
   })
 }

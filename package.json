@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit && node scripts/check-guide.mjs",
     "pretest:core": "npm run build",
     "test:core": "tsx --import ./scripts/quiet.mjs --conditions=bolide-source --test packages/*/test/*.test.ts",
-    "build": "npm run build -w @bolide/core && npm run build -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/storage -w @bolide/i18n -w @bolide/data && npm run build -w @bolide/mail -w @bolide/client && npm run build -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite",
+    "build": "npm run build -w @bolide/core && npm run build -w @bolide/cli -w @bolide/cache -w @bolide/queue -w @bolide/auth -w @bolide/storage -w @bolide/i18n -w @bolide/data && npm run build -w @bolide/mail -w @bolide/client && npm run build -w @bolide/react -w @bolide/vue -w @bolide/svelte -w @bolide/solid -w @bolide/vite -w @bolide/testing",
     "pretest": "npm run build",
     "pack:check": "bash scripts/pack-check.sh",
     "docker:check": "bash scripts/docker-check.sh"

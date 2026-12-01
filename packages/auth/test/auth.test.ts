@@ -223,3 +223,15 @@ describe('one-time tokens', () => {
     await app.close()
   })
 })
+
+describe('UserSessions.issue', () => {
+  test('starts a session without a request', async () => {
+    const app = await createApp({ modules: [authModule(), routes], use: [Sessions], logger: quiet })
+    const cookie = await app.get(UserSessions).issue('ann', { theme: 'dark' })
+    assert.match(cookie, /^sid=[\w-]{43}$/)
+    const res = await app.fetch(new Request('http://app.test/me', { headers: { cookie } }))
+    assert.deepEqual(await res.json(), { userId: 'ann', data: { theme: 'dark' } })
+    await assert.rejects(app.get(UserSessions).issue(''), /non-empty/)
+    await app.close()
+  })
+})

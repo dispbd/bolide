@@ -90,7 +90,7 @@ async function example(kind: string, name: string, link: (pkg: string) => string
     }
     pkg.scripts = { ...pkg.scripts, ...extra.scripts }
     const label = kind[0]!.toUpperCase() + kind.slice(1)
-    files['README.md'] = files['README.md']!.replace('--template react', `--template ${kind}`).replaceAll('React', label).replace('@bolide/react', `@bolide/${kind}`)
+    files['README.md'] = files['README.md']!.replace('--template react', `--template ${kind}`).replace('@bolide/react', `@bolide/${kind}`).replaceAll('React', label)
   }
   pkg.name = name
   for (const deps of [pkg.dependencies, pkg.devDependencies]) for (const dep of Object.keys(deps ?? {})) if (dep.startsWith('@bolide/')) deps![dep] = link(dep.slice('@bolide/'.length))

@@ -108,6 +108,7 @@ describe('bolide create', () => {
       }
       if (ui !== 'solid') assert.ok(!files.includes('src/client/App.tsx'), `${ui}: the React UI is gone`)
       assert.match(await readFile(join(dir, 'README.md'), 'utf8'), new RegExp(`--template ${ui}\\b[^]*@bolide/${ui}`))
+      assert.doesNotMatch(await readFile(join(dir, 'README.md'), 'utf8'), /react/i, `${ui}: the README says nothing of React`)
       assert.match(await readFile(join(dir, 'vite.config.ts'), 'utf8'), /bolide\(\{ server: 'src\/server.ts' \}\)/)
     }
   })

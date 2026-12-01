@@ -6,7 +6,7 @@ import { routeMatcher } from './routes.ts'
 export interface ServeOptions {
   /** The browser build, `dist/client` by default (what `vite build` writes with the plugin). */
   dir?: string
-  /** Paths that belong to the app although they aren't routes, like `/openapi.json`. */
+  /** Paths that belong to the app although they aren't routes (the OpenAPI document and health routes are found by themselves). */
   paths?: readonly (string | RegExp)[]
 }
 

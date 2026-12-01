@@ -265,6 +265,9 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
       if (!slot) {
         const [{ db }] = (await sql.unsafe(`select current_database() as db`)) as [{ db: string }]
         slot = `bolide_${db.toLowerCase().replace(/[^a-z0-9_]+/g, '_')}`.slice(0, 63)
+        // The default used to be "bolide": after an upgrade nothing reads that slot, and it keeps WAL.
+        const [legacy] = (await sql.unsafe(`select 1 from pg_replication_slots where slot_name = 'bolide' and database = current_database() and not active`)) as unknown[]
+        if (legacy) log(`replicationSync: the slot "bolide" is left from an older default and nothing reads it, so Postgres keeps WAL for it. Drop it: select pg_drop_replication_slot('bolide')`)
       }
       const [other] = (await sql.unsafe(`select database from pg_replication_slots where slot_name = $1 and database <> current_database()`, [slot])) as [{ database: string }?]
       if (other) throw new Error(`replicationSync: the slot "${slot}" belongs to the database "${other.database}". Slots are shared by the whole server: pick another one, replicationSync(sql, { slot: '…' }).`)

@@ -75,15 +75,21 @@ function devServer(server: ViteDevServer, entry: string, paths: readonly (string
     return { app, handle: nodeHandler((r) => app.fetch(r)), isRoute: routeMatcher(app, paths) }
   }
 
+  // The old app's close: the next one starts after it, so they never hold the pool, the slot and so on together.
+  let closing: Promise<void> = Promise.resolve()
+
   // Server code changed: close the app, so the next request makes it again from fresh modules.
-  async function reset(reason: string) {
+  function reset(reason: string) {
     const old = current
     current = undefined
     runner.clearCache()
-    const app = await old?.then((c) => c.app).catch(() => undefined)
-    if (!app) return
-    await app.close().catch((e: unknown) => log.error(`bolide: closing the app failed: ${String(e)}`))
-    log.info(`bolide: ${reason}, the app restarts on the next request`, { timestamp: true })
+    closing = closing.then(async () => {
+      const app = await old?.then((c) => c.app).catch(() => undefined)
+      if (!app) return
+      await app.close().catch((e: unknown) => log.error(`bolide: closing the app failed: ${String(e)}`))
+      log.info(`bolide: ${reason}, the app restarts on the next request`, { timestamp: true })
+    })
+    return closing
   }
   server.watcher.on('change', (file) => {
     if (ssr.moduleGraph.getModulesByFile(file)?.size) void reset(`${file.replace(server.config.root + '/', '')} changed`)
@@ -92,7 +98,7 @@ function devServer(server: ViteDevServer, entry: string, paths: readonly (string
 
   server.middlewares.use(async (req, res, next) => {
     try {
-      current ??= load()
+      current ??= closing.then(load)
       const { handle, isRoute } = await current.catch((e: unknown) => {
         current = undefined
         throw e

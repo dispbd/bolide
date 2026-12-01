@@ -1,4 +1,3 @@
-import { BolideError } from '@bolide/core'
 
 /**
  * A subset of ICU MessageFormat:
@@ -30,7 +29,7 @@ export function argNames(parts: Compiled, out = new Set<string>()): Set<string> 
 export function compile(message: string, where = 'message'): Compiled {
   let i = 0
   const fail = (why: string): never => {
-    throw new BolideError(`${where}: ${why} at position ${i} in "${message}".`)
+    throw new Error(`${where}: ${why} at position ${i} in "${message}".`)
   }
 
   const parseText = (inPlural: boolean, nested: boolean): Part[] => {
@@ -149,7 +148,7 @@ export function render(parts: Compiled, values: Record<string, Value>, ctx: Form
       out += hash === undefined ? '#' : ctx.number(hash)
       continue
     }
-    if (!(p.name in values)) throw new BolideError(`${where}: missing value for {${p.name}}.`)
+    if (!(p.name in values)) throw new Error(`${where}: missing value for {${p.name}}.`)
     const v = values[p.name]!
     if (p.kind === 'arg') {
       if (p.style === 'number' || (!p.style && typeof v === 'number')) out += ctx.number(Number(v))

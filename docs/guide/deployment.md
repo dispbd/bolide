@@ -35,10 +35,14 @@ The server stops cleanly on `SIGTERM`: it stops taking connections, lets request
 `@bolide/data` checks its database. Add a check to any service of yours:
 
 ```ts
-const Payments = defineService({
-  name: 'Payments',
-  factory: () => new PaymentsClient(env.PAYMENTS_URL),
-  healthCheck: (client) => client.ping(), // throw when not ready; keep it cheap
+import { defineService } from '@bolide/core'
+import postgres from 'postgres'
+
+const Db = defineService({
+  name: 'Db',
+  factory: () => postgres(process.env.DATABASE_URL!),
+  onDestroy: (sql) => sql.end(),
+  healthCheck: async (sql) => void (await sql`select 1`), // throw when not ready; keep it cheap
 })
 ```
 

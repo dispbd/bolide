@@ -6,6 +6,14 @@ An experimental Node.js/TypeScript framework that combines:
 - **the built-in features of Meteor.js**: auth, data and reactivity, and above all optimistic UI through isomorphic mutators;
 - **the lightness of Total.js**: a small core on Web standards, minimal dependencies and a single typed config.
 
+## Getting started
+
+```bash
+npx @bolide/cli create my-app --template react   # or vue, svelte, solid; without --template, an API
+```
+
+The [guide](docs/guide/README.md) walks through it: modules and services, routes, the batteries, live data, offline mode and deployment.
+
 ## Branches
 
 | Branch | Contents |

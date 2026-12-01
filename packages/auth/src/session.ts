@@ -14,6 +14,7 @@ import {
   type Service,
 } from '@bolide/core'
 import { SessionStore } from './store.ts'
+import { OneTimeTokens } from './tokens.ts'
 
 export type SessionData = Record<string, unknown>
 
@@ -27,6 +28,10 @@ export interface Session {
   login(userId: string, data?: SessionData): Promise<void>
   /** Ends the session and clears the cookie. */
   logout(): Promise<void>
+  /** Ends every session of this user, on every device, this one included. */
+  logoutEverywhere(): Promise<void>
+  /** Ends this user's sessions on other devices and keeps this one (with a new token). */
+  logoutOthers(): Promise<void>
   /** Changes one value of `data`. Needs a signed-in session. */
   set(key: string, value: unknown): Promise<void>
 }
@@ -63,7 +68,26 @@ interface Stored {
   userId: string
   data: SessionData
   expiresAt: number
+  /** When it signed in (ms). Sessions from before the user's last `revoke` are over. */
+  since?: number
 }
+
+// Session keys are token hashes (43 characters), so these can't collide with them.
+const revokedKey = (userId: string) => `revoked:${userId}`
+
+/** Ends every session of a user, from anywhere: after a password reset, or from an admin screen. */
+export interface UserSessions {
+  revoke(userId: string): Promise<void>
+}
+
+export const UserSessions = defineService({
+  name: 'UserSessions',
+  inject: { store: SessionStore, settings: AuthSettings },
+  factory: ({ store, settings }): UserSessions => ({
+    // Kept as long as a session can live: older sessions have expired anyway.
+    revoke: (userId) => store.set(revokedKey(userId), String(Date.now()), settings.ttl),
+  }),
+})
 
 /** Per-request bookkeeping shared by the `Sessions` middleware and `CurrentSession`. */
 class SessionState {
@@ -113,6 +137,13 @@ export const CurrentSession = defineService({
       const text = await store.get(key)
       stored = text ? (JSON.parse(text) as Stored) : undefined
       if (stored && stored.expiresAt <= Date.now()) stored = undefined
+      if (stored) {
+        const revoked = await store.get(revokedKey(stored.userId))
+        if (revoked !== undefined && (stored.since ?? 0) < Number(revoked)) {
+          await store.delete(key)
+          stored = undefined
+        }
+      }
     }
     // The browser sent a token we don't know (expired or logged out elsewhere): drop the cookie.
     if (token && !stored) state.cookie = cookieHeader(settings, '', 0)
@@ -123,10 +154,11 @@ export const CurrentSession = defineService({
       state.cookie = cookieHeader(settings, token!, settings.ttl)
     }
 
+    const revoke = (userId: string) => store.set(revokedKey(userId), String(Date.now()), settings.ttl)
     const save = async () => {
       await store.set(key!, JSON.stringify(stored), stored!.expiresAt - Date.now())
     }
-    return {
+    const session: Session = {
       get userId() {
         return stored?.userId
       },
@@ -138,9 +170,21 @@ export const CurrentSession = defineService({
         if (key) await store.delete(key)
         const fresh = randomBytes(32).toString('base64url')
         key = hashToken(fresh)
-        stored = { userId, data, expiresAt: Date.now() + settings.ttl }
+        stored = { userId, data, expiresAt: Date.now() + settings.ttl, since: Date.now() }
         await save()
         state.cookie = cookieHeader(settings, fresh, settings.ttl)
+      },
+      async logoutEverywhere() {
+        if (stored) await revoke(stored.userId)
+        await session.logout()
+      },
+      async logoutOthers() {
+        if (!stored) throw new HttpError(401, 'not signed in')
+        const { userId, data } = stored
+        await revoke(userId)
+        // Signed in again after the revocation, so only this session survives it.
+        await new Promise((r) => setTimeout(r, 1))
+        await session.login(userId, data)
       },
       async logout() {
         if (key) await store.delete(key)
@@ -154,6 +198,7 @@ export const CurrentSession = defineService({
         await save()
       },
     }
+    return session
   },
 })
 
@@ -206,6 +251,9 @@ export const Sessions = defineMiddleware({
   },
 })
 
+// Creates the store's tables at boot, so a store that can't work fails there.
+const StoreSetup = defineService({ name: 'SessionStoreSetup', inject: { store: SessionStore }, factory: ({ store }) => store, onInit: async (store) => void (await store.setup?.()) })
+
 /** Lets signed-in users through; others get 401. */
 export const authenticated = defineGuard({
   name: 'authenticated',
@@ -250,7 +298,7 @@ export function authModule(options: AuthModuleOptions = {}): Module {
     name: 'auth',
     global: true,
     imports: options.imports,
-    providers: [storeProvider, bind(AuthSettings, { useValue: settings }), State, CurrentSession],
-    exports: [CurrentSession, SessionStore, AuthSettings, State],
+    providers: [storeProvider, bind(AuthSettings, { useValue: settings }), State, CurrentSession, UserSessions, OneTimeTokens, StoreSetup],
+    exports: [CurrentSession, SessionStore, AuthSettings, State, UserSessions, OneTimeTokens],
   })
 }

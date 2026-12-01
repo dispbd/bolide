@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { BolideError, createApp, createLogger, defineModule, defineRoute, defineService, defineValue, override, type LogRecord } from '@bolide/core'
-import { Cache, CacheDriver, cacheModule, createCache, memoryStore, redisStore, type RedisLike } from '../src/index.ts'
+import { Cache, CacheDriver, cacheModule, createCache, memoryStore, rateLimit, redisStore, type RedisLike } from '../src/index.ts'
 
 describe('memoryStore', () => {
   test('expires entries by ttl', async () => {
@@ -183,5 +183,47 @@ describe('cacheModule', () => {
 
   test('a bad ttl fails when the module is defined', () => {
     assert.throws(() => cacheModule({ ttl: '-1s' as never }), /cacheModule ttl must be/)
+  })
+})
+
+describe('increment and rateLimit', () => {
+  test('counts in a fixed window, in memory and on Redis', async () => {
+    let t = 0
+    const cache = createCache(memoryStore({ now: () => t }))
+    assert.deepEqual([await cache.increment('k', { ttl: 100 }), await cache.increment('k', { ttl: 100 })], [1, 2])
+    t = 99
+    assert.equal(await cache.increment('k', { ttl: 100 }), 3, 'later increments keep the first expiry')
+    t = 100
+    assert.equal(await cache.increment('k', { ttl: 100 }), 1, 'a new window')
+    assert.equal(await cache.get('k'), 1)
+
+    const calls: string[] = []
+    const counts = new Map<string, number>()
+    const client: RedisLike = {
+      get: async () => null,
+      set: async () => 'OK',
+      del: async () => 1,
+      incr: async (k) => (calls.push(`incr ${k}`), counts.set(k, (counts.get(k) ?? 0) + 1).get(k)!),
+      pexpire: async (k, ms) => void calls.push(`pexpire ${k} ${ms}`),
+    }
+    const redis = createCache(redisStore(client), { prefix: 'app' })
+    await redis.increment('k', { ttl: '1m' })
+    await redis.increment('k', { ttl: '1m' })
+    assert.deepEqual(calls, ['incr app:k', 'pexpire app:k 60000', 'incr app:k'])
+    await assert.rejects(createCache(redisStore({ get: async () => null, set: async () => 'OK', del: async () => 1 })).increment('k', { ttl: 1 }), /incr and pexpire/)
+    await assert.rejects(createCache({ get: async () => undefined, set: async () => {}, delete: async () => {} }).increment('k', { ttl: 1 }), /has no increment/)
+  })
+
+  test('rateLimit answers 429 past the limit, per key', async () => {
+    const perUser = rateLimit({ name: 'notes', limit: 2, window: '1m', key: ({ request }) => request.headers.get('x-user') ?? undefined })
+    const route = defineRoute({ method: 'POST', path: '/notes', use: [perUser], handler: () => 'ok' })
+    const app = await createApp({ modules: [cacheModule(), defineModule({ name: 'r', routes: [route] })], logger: createLogger({ write: () => {} }) })
+    const post = (user?: string) => app.fetch(new Request('http://x/notes', { method: 'POST', headers: user ? { 'x-user': user } : {} })).then((r) => r.status)
+    assert.deepEqual([await post('ann'), await post('ann'), await post('ann'), await post('bob'), await post(), await post(), await post()], [200, 200, 429, 200, 200, 200, 200])
+    const res = await app.fetch(new Request('http://x/notes', { method: 'POST', headers: { 'x-user': 'ann' } }))
+    assert.equal(((await res.json()) as { error: string }).error, 'rate_limited')
+    assert.throws(() => rateLimit({ name: 'bad name', limit: 1, window: '1m', key: () => 'x' }), /must be a word/)
+    assert.throws(() => rateLimit({ name: 'x', limit: 0, window: '1m', key: () => 'x' }), /positive integer/)
+    await app.close()
   })
 })

@@ -14,7 +14,7 @@ import {
   type ShapeRow,
 } from '@bolide/data'
 import type { ClientStorage } from './storage.ts'
-import type { SyncChange, SyncPosition, SyncTransport } from './transport.ts'
+import type { SyncChange, SyncPosition, SyncSnapshot, SyncTransport } from './transport.ts'
 import { matches } from './where.ts'
 
 type Rows = Map<string, Record<string, unknown>>
@@ -162,6 +162,9 @@ export function createClient(options: ClientOptions) {
   let view = new Map<string, Rows>()
   const seenTxids = new Set<string>()
   const txidWaiters = new Map<string, () => void>()
+  /** The snapshot each shape's rows were last loaded in. */
+  const snapshots = new Map<ShapeState, SyncSnapshot>()
+  const inSnapshot = (txid: string) => [...snapshots.values()].some((s) => visibleIn(txid, s))
 
   // ---- status and storage ----
 
@@ -361,6 +364,7 @@ export function createClient(options: ClientOptions) {
             setTimeout(() => {
               if (state.listeners.size || !state.stop) return
               flushShapeSave(state)
+              snapshots.delete(state)
               state.stop()
               state.stop = undefined
               state.rows.clear()
@@ -396,7 +400,12 @@ export function createClient(options: ClientOptions) {
               notify()
             })
           },
+          snapshot: (snapshot) => {
+            snapshots.set(state, snapshot)
+            for (const [t, done] of [...txidWaiters]) if (visibleIn(t, snapshot)) done()
+          },
           reset: () => {
+            snapshots.delete(state)
             state.rows.clear()
             clearTimeout(state.saveTimer)
             state.saveTimer = undefined
@@ -614,7 +623,7 @@ export function createClient(options: ClientOptions) {
   async function confirm(p: PendingMutation, txid: string | undefined) {
     const synced = new Set([...shapes.values()].filter((s) => s.stop).map((s) => s.shape.table))
     const waits = p.ops.some((op) => synced.has(op.table))
-    if (txid !== undefined && waits && !seenTxids.has(txid)) {
+    if (txid !== undefined && waits && !seenTxids.has(txid) && !inSnapshot(txid)) {
       const id = txid
       await new Promise<void>((resolve) => {
         const timer = setTimeout(done, confirmTimeout)
@@ -703,3 +712,20 @@ function sameRows(a: readonly Record<string, unknown>[], b: readonly Record<stri
   return true
 }
 
+
+/**
+ * Does `snapshot` show transaction `txid`? Txids from the server are 32-bit (`xid`) while snapshots are 64-bit
+ * (`xid8`), so the txid is first placed in the snapshot's epoch, the way the server does.
+ */
+export function visibleIn(txid: string, snapshot: SyncSnapshot): boolean {
+  let id: bigint
+  try {
+    id = BigInt(txid)
+  } catch {
+    return false
+  }
+  const xmax = BigInt(snapshot.xmax)
+  const full = xmax + BigInt.asIntN(32, id - BigInt.asUintN(32, xmax))
+  if (full < BigInt(snapshot.xmin)) return true
+  return full < xmax && !snapshot.xip.some((x) => BigInt(x) === full)
+}

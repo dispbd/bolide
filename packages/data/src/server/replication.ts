@@ -1,7 +1,7 @@
 import type { SqlClient } from './migrate.ts'
 import { decodePgOutput, formatLsn, parseLsn, type Relation, type TextRow } from './pgoutput.ts'
 import type { SyncSource, WhereSql } from './shapes.ts'
-import { hash, PAGE, project, q, shapeHandle, shapeMessage, upToDate, waiter } from './sync-protocol.ts'
+import { hash, PAGE, project, q, shapeHandle, shapeMessage, snapshotEnd, upToDate, waiter } from './sync-protocol.ts'
 
 export interface ReplicationSyncOptions {
   /** The database URL for the replication connection (the `postgres` package opens it). */
@@ -555,7 +555,7 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
             }
           }
         }
-        const body = [...rows.map((r) => shapeMessage(table, 'insert', project(r.row as Record<string, unknown>, columns))), upToDate]
+        const body = [...rows.map((r) => shapeMessage(table, 'insert', project(r.row as Record<string, unknown>, columns))), snapshotEnd(snapshot), upToDate]
         return json(body, { 'electric-offset': offsetOfSafe(pos), 'electric-schema': '{}', 'electric-up-to-date': '' })
       }
 

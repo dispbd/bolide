@@ -19,6 +19,17 @@ export interface MutatorTx {
   delete<T extends AnyTable>(table: T, id: Row<T>[T['primaryKey']]): Promise<void>
 }
 
+/**
+ * The database transaction a mutation runs in on the server. Batteries take it as is:
+ * `queue.enqueue(job, payload, { tx: transaction })` stores the job in it (or after the commit).
+ */
+export interface Transaction {
+  /** Runs `fn` once the transaction has committed; never if it rolls back. A failure is logged, not thrown. */
+  afterCommit(fn: () => unknown): void
+  /** Runs SQL in the transaction (postgres.js `unsafe`). */
+  readonly sql: { unsafe(query: string, params?: unknown[]): PromiseLike<readonly Record<string, unknown>[]> }
+}
+
 export interface MutatorContext<I> {
   tx: MutatorTx
   input: I
@@ -26,6 +37,11 @@ export interface MutatorContext<I> {
   side: 'client' | 'server'
   /** The signed-in user's id. Set on the server; in the browser it is whatever the client was given, so never trust it for permissions there. */
   userId: string | undefined
+  /**
+   * On the server, the database transaction the mutation runs in: `transaction.afterCommit(fn)` for effects that
+   * must wait for the commit, `queue.enqueue(job, payload, { tx: transaction })` for jobs. Undefined in the browser.
+   */
+  transaction?: Transaction
 }
 
 export interface Mutator<N extends string = string, S extends StandardSchemaV1 = StandardSchemaV1> {

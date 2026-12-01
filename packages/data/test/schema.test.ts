@@ -90,6 +90,19 @@ describe('SQL', () => {
     assert.throws(() => schemaSql([todos]), /references "users", which is not in the list/)
   })
 
+  test('onDelete goes into the foreign key', () => {
+    const lists = defineTable('lists', { id: t.uuid().primaryKey() })
+    const items = defineTable('items', {
+      id: t.uuid().primaryKey(),
+      listId: t.uuid().references(() => lists, { onDelete: 'cascade' }),
+      movedFrom: t.uuid().nullable().references(() => lists, { onDelete: 'set null' }),
+    })
+    const sql = schemaSql([items, lists])
+    assert.match(sql, /"list_id" uuid not null references "lists" \("id"\) on delete cascade/)
+    assert.match(sql, /"moved_from" uuid references "lists" \("id"\) on delete set null/)
+    assert.throws(() => defineTable('bad', { id: t.uuid().primaryKey(), listId: t.uuid().references(() => lists, { onDelete: 'set null' }) }), /onDelete: 'set null' but isn't nullable/)
+  })
+
   test('migrate applies pending files once, in order, and refuses edited ones', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bolide-migrations-'))
     try {

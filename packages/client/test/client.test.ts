@@ -382,3 +382,29 @@ describe('shapes with params', () => {
     client.close()
   })
 })
+
+describe('foreign keys in the browser', () => {
+  test('deleting a row deletes or clears the rows that point at it, as the server will', async () => {
+    const lists = defineTable('lists', { id: t.uuid().primaryKey(), name: t.text() })
+    const items = defineTable('items', { id: t.uuid().primaryKey(), listId: t.uuid().references(() => lists, { onDelete: 'cascade' }), title: t.text() })
+    const notes = defineTable('notes', { id: t.uuid().primaryKey(), itemId: t.uuid().nullable().references(() => items, { onDelete: 'set null' }) })
+    const dropList = defineMutator({ name: 'lists.drop', input: z.object({ id: z.uuid() }), run: async ({ tx, input }) => tx.delete(lists, input.id) })
+    const sinks = new Map<string, SyncSink>()
+    const client = createClient({
+      transport: { subscribe: ({ shape }, sink) => (sinks.set(shape.name, sink), () => {}) },
+      mutators: [dropList],
+      userId: () => ann,
+      fetch: async () => new Promise<Response>(() => {}),
+    })
+    const views = [defineShape('lists.all', lists), defineShape('items.all', items), defineShape('notes.all', notes)].map((sh) => client.shape(sh))
+    for (const v of views) v.subscribe(() => {})
+    const [l1, l2, i1, i2, n1] = Array.from({ length: 5 }, () => crypto.randomUUID())
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: l1, name: 'a' } }, { type: 'insert', row: { id: l2, name: 'b' } }], [])
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: i1, list_id: l1, title: 'x' } }, { type: 'insert', row: { id: i2, list_id: l2, title: 'y' } }], [])
+    sinks.get('notes.all')!.changes([{ type: 'insert', row: { id: n1, item_id: i1 } }], [])
+    await tick()
+    await client.mutate(dropList, { id: l1 }).applied
+    assert.deepEqual(views.map((v) => v.rows()), [[{ id: l2, name: 'b' }], [{ id: i2, listId: l2, title: 'y' }], [{ id: n1, itemId: null }]])
+    client.close()
+  })
+})

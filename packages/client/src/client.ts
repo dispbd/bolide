@@ -11,6 +11,7 @@ import {
   type AnyMutator,
   type AnyShape,
   type AnyTable,
+  type ColumnDef,
   type MutatorInput,
   type MutatorTx,
   type ShapeRow,
@@ -255,10 +256,29 @@ export function createClient(options: ClientOptions) {
         ops.push({ table, type: 'put', key, row: next })
       },
       async delete(table, id) {
-        const key = String(id)
-        tableView(v, table).delete(key)
-        ops.push({ table, type: 'delete', key })
+        remove(table, String(id))
       },
+    }
+
+    /** Deletes a row, then does what the server's foreign keys will: cascade, or set the column to null. */
+    function remove(table: AnyTable, key: string) {
+      const rows = tableView(v, table)
+      rows.delete(key)
+      ops.push({ table, type: 'delete', key })
+      for (const child of new Set([...shapes.values()].map((s) => s.shape.table))) {
+        for (const [col, def] of Object.entries(child.columns) as [string, ColumnDef][]) {
+          if (!def.onDelete || def.references?.().name !== table.name) continue
+          for (const [k, row] of [...tableView(v, child)]) {
+            if (row[col] === null || row[col] === undefined || String(row[col]) !== key) continue
+            if (def.onDelete === 'cascade') remove(child, k)
+            else {
+              const next = { ...row, [col]: null }
+              tableView(v, child).set(k, next)
+              ops.push({ table: child, type: 'put', key: k, row: next })
+            }
+          }
+        }
+      }
     }
   }
 

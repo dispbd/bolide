@@ -27,6 +27,8 @@
   "exclude": [
     "packages/*/dist",
     "packages/cli/test/.tmp",
+    "packages/cli/templates",
+    "packages/cli/starters",
     "examples/*/node_modules"
   ]
 }

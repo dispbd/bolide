@@ -87,7 +87,29 @@ describe('bolide create', () => {
   test('an unknown template is refused with the list', async () => {
     const err = capture()
     assert.equal(await run(['create', join(tmp, 'x'), '--template', 'blog'], undefined, err.log), 1)
-    assert.match(err.text(), /unknown template "blog". Pick one of: default, todos/)
+    assert.match(err.text(), /unknown template "blog". Pick one of: default, react, vue, svelte, solid/)
+  })
+
+  test('the vue, svelte and solid templates are the todos app with their own UI in place of React', async () => {
+    const { files: react } = await create({ dir: join(tmp, 'react'), template: 'react', local: repo })
+    for (const ui of ['vue', 'svelte', 'solid']) {
+      const dir = join(tmp, ui)
+      const { files } = await create({ dir, template: ui, local: repo })
+      const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+      const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })
+      assert.ok(deps.includes(`@bolide/${ui}`) && deps.includes(ui === 'solid' ? 'solid-js' : ui), `${ui}: its UI dependencies`)
+      assert.deepEqual(deps.filter((d) => /react/.test(d)), [], `${ui}: nothing of React is left`)
+      assert.equal(pkg.dependencies['@bolide/data'], 'file:../../../../data', `${ui}: @bolide packages are linked`)
+      assert.deepEqual(files.filter((f) => f.startsWith('src/client/') && /\.tsx?$/.test(f) && react.includes(f) && f !== 'src/client/App.tsx' && f !== 'src/client/main.tsx'), [])
+      // The server, the schema, the migrations and the tests are the React starter's.
+      for (const f of react.filter((f) => !f.startsWith('src/client/') && !['package.json', 'README.md', 'index.html', 'vite.config.ts', 'tsconfig.json'].includes(f))) {
+        assert.ok(files.includes(f), `${ui}: has ${f}`)
+        assert.equal(await readFile(join(dir, f), 'utf8'), await readFile(join(tmp, 'react', f), 'utf8'), `${ui}: ${f} is the shared one`)
+      }
+      if (ui !== 'solid') assert.ok(!files.includes('src/client/App.tsx'), `${ui}: the React UI is gone`)
+      assert.match(await readFile(join(dir, 'README.md'), 'utf8'), new RegExp(`--template ${ui}\\b[^]*@bolide/${ui}`))
+      assert.match(await readFile(join(dir, 'vite.config.ts'), 'utf8'), /bolide\(\{ server: 'src\/server.ts' \}\)/)
+    }
   })
 })
 

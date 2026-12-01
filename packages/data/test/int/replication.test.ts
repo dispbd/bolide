@@ -225,4 +225,28 @@ describe('replicationSync on Postgres', () => {
     await held.close!()
     assert.throws(() => replicationSync(sql, { url, slot: 'Bad-Name' }), /lowercase/)
   })
+
+  test('slots belong to the server: the default one is named after the database, and one of another database is refused', async () => {
+    const [{ db }] = await admin.unsafe(`select current_database() as db`)
+    const named = `bolide_${db.replace(/[^a-z0-9_]+/g, '_')}`
+    const byDefault = replicationSync(sql, { url, publication })
+    try {
+      await byDefault.start!(['items'])
+      assert.equal((await admin.unsafe(`select 1 from pg_replication_slots where slot_name = $1 and database = $2`, [named, db])).length, 1)
+    } finally {
+      await byDefault.close!()
+      await admin.unsafe(`select pg_drop_replication_slot($1)`, [named]).catch(() => {})
+    }
+    const elsewhere = postgres(url.replace(/\/[^/?]*(\?|$)/, '/postgres$1'), { onnotice: () => {} })
+    const foreign = `${slot}_other_db`
+    await elsewhere.unsafe(`select pg_create_logical_replication_slot($1, 'pgoutput')`, [foreign])
+    try {
+      const taken = replicationSync(sql, { url, slot: foreign, publication })
+      await assert.rejects(taken.start!(['items']), /belongs to the database "postgres"/)
+      await taken.close!()
+    } finally {
+      await elsewhere.unsafe(`select pg_drop_replication_slot($1)`, [foreign])
+      await elsewhere.end()
+    }
+  })
 })

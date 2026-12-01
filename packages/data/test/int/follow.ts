@@ -12,11 +12,18 @@ export function follower(source: () => SyncSource, shape: AnyShape, userId?: str
   const txids: number[] = []
   let offset = '-1'
   let handle = ''
+  /** Handles a must-refetch has expired: like the Electric client, a load must never give one back. */
+  const expired = new Set<string>()
   async function poll(live = false) {
     const protocol = new URLSearchParams({ offset, ...(handle ? { handle } : {}), ...(live ? { live: 'true' } : {}) })
     const res = await source().fetchShape({ ...req, protocol, signal: AbortSignal.timeout(5000) })
-    if (res.status === 409) return 'must-refetch' as const
+    if (res.status === 409) {
+      if (handle) expired.add(handle)
+      assert.ok(!expired.has(res.headers.get('electric-handle')!), 'a must-refetch gives a new handle')
+      return 'must-refetch' as const
+    }
     assert.equal(res.status, 200, await res.clone().text())
+    if (offset === '-1') assert.ok(!expired.has(res.headers.get('electric-handle')!), 'a load after must-refetch gives a new handle')
     handle = res.headers.get('electric-handle')!
     offset = res.headers.get('electric-offset')!
     for (const m of (await res.json()) as Msg[]) {

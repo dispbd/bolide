@@ -149,28 +149,30 @@ if [ -z "$ok" ]; then
   exit 1
 fi
 
-# The todos template, from the installed CLI: typecheck, its tests (the Postgres ones skip without
-# DATABASE_URL) and its production build (vite build: the browser bundle and the server).
-cd "$work"
-app/node_modules/.bin/bolide create todos --template todos >/dev/null
-cd todos
-node -e "
+# The todos starters, from the installed CLI: typecheck (with vue-tsc and svelte-check for those UIs), the tests
+# (the Postgres ones skip without DATABASE_URL) and the production build (vite build: the browser bundle and the server).
+for ui in react vue svelte solid; do
+  cd "$work"
+  app/node_modules/.bin/bolide create "$ui" --template "$ui" >/dev/null
+  cd "$ui"
+  node -e "
 const fs = require('fs')
 const p = JSON.parse(fs.readFileSync('package.json', 'utf8'))
 const tgz = (name) => 'file:../' + fs.readdirSync('..').find((f) => f.startsWith('bolide-' + name + '-'))
 for (const deps of [p.dependencies, p.devDependencies]) for (const d of Object.keys(deps)) if (d.startsWith('@bolide/')) deps[d] = tgz(d.slice(8))
 fs.writeFileSync('package.json', JSON.stringify(p, null, 2))
 "
-npm install --silent
-npm run typecheck --silent
-npm test --silent
-npm run build --silent >/dev/null
-node -e "
+  npm install --silent
+  npm run typecheck --silent >/dev/null
+  npm test --silent >/dev/null
+  npm run build --silent >/dev/null
+  UI="$ui" node -e "
 const fs = require('fs')
 const js = fs.readdirSync('dist/client/assets').filter((f) => f.endsWith('.js'))
 const kb = js.reduce((n, f) => n + require('zlib').gzipSync(fs.readFileSync('dist/client/assets/' + f)).length, 0) / 1024
-console.log('pack-check: todos bundle ' + kb.toFixed(1) + ' KB gzipped (React included)')
+console.log('pack-check: ' + process.env.UI + ' starter, ' + kb.toFixed(1) + ' KB of JS gzipped')
 if (kb > 120) process.exit(1)
 if (!fs.existsSync('dist/server/index.js')) process.exit(1)
 "
-echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass; todos template builds)"
+done
+echo "pack-check: OK (installed from tarballs: typecheck, tests and bolide dev pass; the four starters typecheck, test and build)"

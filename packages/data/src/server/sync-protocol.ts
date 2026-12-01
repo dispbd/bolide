@@ -22,6 +22,26 @@ export function shapeResponse(handle: string) {
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'electric-handle': handle, ...headers } })
 }
 
+let loads = 0
+
+/**
+ * The handle side of a shape request. `base` names the shape as this user sees it (a hash of its SQL). Each load
+ * (offset -1) gets a new handle under it, because the Electric client marks a handle expired on must-refetch and
+ * takes a load that gives it back for a stale cache. Later requests must carry one of this shape's handles.
+ */
+export function shapeHandle(base: string, protocol: URLSearchParams) {
+  const fresh = () => `${base}-${Date.now().toString(36)}${(loads++ % 1296).toString(36).padStart(2, '0')}`
+  const given = protocol.get('handle')
+  const load = (protocol.get('offset') ?? '-1') === '-1'
+  return {
+    json: shapeResponse(load ? fresh() : (given ?? '')),
+    /** False when the client's handle is for another shape, or for this one under a rule that has changed since. */
+    valid: load || (given?.startsWith(`${base}-`) ?? false),
+    /** Tells the client to load the shape again, under a new handle. */
+    refetch: () => shapeResponse(fresh())(mustRefetch, {}, 409),
+  }
+}
+
 /** A short stable hash for shape handles. */
 export function hash(s: string) {
   let h = 2166136261

@@ -1,0 +1,13 @@
+{
+  "scripts": {
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
+  },
+  "dependencies": {
+    "@bolide/svelte": "0.0.0",
+    "svelte": "^5.46.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "svelte-check": "^4.3.0"
+  }
+}

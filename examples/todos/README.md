@@ -5,7 +5,7 @@ A [Bolide](https://github.com/dispbd/bolide) app with live data: a change shows 
 ```bash
 npm install
 docker compose up -d postgres   # or set DATABASE_URL to your own Postgres
-npm run dev                     # applies migrations, then http://localhost:3000
+npm run dev                     # Vite with the app inside: applies migrations, then http://localhost:3000
 npm test                        # DATABASE_URL=... npm test also runs the server tests
 ```
 
@@ -14,10 +14,10 @@ Open the page in two tabs and add a todo: it shows in the first at once and in t
 ## Where things are
 
 - `src/shared/schema.ts`: the tables, the shapes (who may read what) and the mutators (every change the UI can make). The server and the browser import the same file. A user reads the lists they are a member of and their todos: `{ listId: { in: query(members, 'listId', { userId }) } }`.
-- `src/client/`: the React UI. `useShape(myTodos)` gives live rows; `useMutation(toggleTodo)` changes them. The client keeps rows and unsent changes in IndexedDB, so a reload shows them at once.
-- `src/app.ts`: the server. `dataModule` serves `POST /api/data/mutate` and `GET /api/data/shape/:name`.
-- `src/web.ts`: the page and the browser bundle, built by esbuild on request.
-- `src/user.ts`: who is asking. Each browser is an anonymous user with an id in a cookie; swap in sessions from `@bolide/auth` for real accounts.
+- `index.html` and `src/client/`: the page and the React UI, served by Vite with hot reload. `useShape(myTodos)` gives live rows; `useMutation(toggleTodo)` changes them. The client keeps rows and unsent changes in IndexedDB, so a reload shows them at once.
+- `src/server.ts`: the server entry for `@bolide/vite` (see `vite.config.ts`). In development the app runs inside Vite's dev server and is made again when server code changes.
+- `src/app.ts`: the app. `dataModule` serves `POST /api/data/mutate` and `GET /api/data/shape/:name`.
+- `src/user.ts`: who is asking. Each browser is an anonymous user with an id in a cookie, set by `GET /api/me`; swap in sessions from `@bolide/auth` for real accounts.
 - `migrations/`: plain SQL, applied in order. Start a new one with `npm run db:sql`, which prints the tables as SQL.
 
 ## Sync
@@ -29,6 +29,7 @@ Shapes are served from Postgres alone. With `wal_level=logical` (as in `docker-c
 ## Production
 
 ```bash
+npm run build                                # dist/client (the page) and dist/server (serves the app and the page)
 DATABASE_URL=... npm run db:migrate
-DATABASE_URL=... npm start   # minified bundle, built once
+DATABASE_URL=... PORT=3000 npm start
 ```

@@ -1,4 +1,5 @@
-import { serve } from '@hono/node-server'
+import { getRequestListener, serve } from '@hono/node-server'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { App } from './app.ts'
 import { Log } from './log.ts'
 
@@ -39,4 +40,13 @@ export function listen(app: App, options: ListenOptions = {}) {
     // e.g. EADDRINUSE: fail the startup instead of leaving the promise pending forever
     server.once('error', reject)
   })
+}
+
+/**
+ * A Node.js `(req, res)` handler for a fetch handler, to mount an app in another Node server (Vite's dev server,
+ * Express, a test harness). `listen()` is the usual way to serve an app.
+ */
+export function nodeHandler(fetch: (request: Request) => Response | Promise<Response>): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  const listener = getRequestListener(fetch)
+  return async (req, res) => void (await listener(req, res))
 }

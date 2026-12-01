@@ -40,7 +40,7 @@ await listen(app, { port: 3000 })
 - **Mistakes fail at boot, not at request time.** Missing or invisible dependencies, cycles, double providers, singletons that depend on request-scoped services, duplicate routes and invalid config all stop `createApp()` with a message that says how to fix them.
 - **Encapsulation like Nest.js.** A module sees its own providers, the exports of the modules it imports, and global modules.
 - **Any Standard Schema library** validates params, query, body and config: zod, zod/mini, Valibot, ArkType.
-- **Runs anywhere `fetch` does.** `app.fetch` is a standard handler; `@bolide/core/node` adds `listen()` with graceful shutdown.
+- **Runs anywhere `fetch` does.** `app.fetch` is a standard handler; `@bolide/core/node` adds `listen()` with graceful shutdown, and `nodeHandler()` to mount an app in another Node server.
 - **Testable.** `createApp({ overrides: [override(Db, { useValue: fake })], env: {...} })`.
 
 ## Middleware and guards

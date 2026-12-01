@@ -1,0 +1,55 @@
+import { Mailer } from '@bolide/mail'
+import { defineJob, defineSchedule } from '@bolide/queue'
+import { Db, Settings } from './db.ts'
+import { i18n } from './i18n.ts'
+import type { postgresSessionStore } from './sessions.ts'
+
+interface Due {
+  userId: string
+  email: string
+  locale: string
+  title: string
+  board: string
+  boardId: string
+  dueDate: string
+}
+
+/**
+ * Every morning, one mail per person with open cards assigned to them that are due today or overdue, in the
+ * person's language. Runs once per day however many instances there are (the scheduler enqueues each slot with a key).
+ */
+export const Digest = defineJob({
+  name: 'cards.digest',
+  inject: { sql: Db, mailer: Mailer, settings: Settings },
+  timeout: '10m',
+  handler: async (_payload, { sql, mailer, settings }, { signal }) => {
+    const rows = await sql<Due[]>`
+      select u.id as "userId", u.email, u.locale, c.title, b.name as board, b.id as "boardId", c.due_date::text as "dueDate"
+      from cards c join users u on u.id = c.assignee_id join boards b on b.id = c.board_id
+      where not c.done and c.due_date <= current_date
+      order by u.id, c.due_date, c.title`
+    const byUser = new Map<string, Due[]>()
+    for (const row of rows) byUser.set(row.userId, [...(byUser.get(row.userId) ?? []), row])
+    for (const cards of byUser.values()) {
+      signal.throwIfAborted()
+      const { email, locale } = cards[0]!
+      const t = i18n.in(locale)
+      const list = cards.map((c) => t.t('digest.line', { title: c.title, board: c.board, due: new Date(`${c.dueDate}T00:00:00`) })).join('\n')
+      await mailer.send({
+        to: email,
+        subject: t.t('digest.subject', { count: cards.length }),
+        text: t.t('digest.body', { list, link: `${settings.appUrl}/b/${cards[0]!.boardId}` }),
+      })
+    }
+  },
+})
+
+export function sessionSweep(store: ReturnType<typeof postgresSessionStore>) {
+  return defineJob({ name: 'sessions.sweep', handler: async () => void (await store.sweep()) })
+}
+
+/** UTC times: the digest at 07:00, expired sessions removed hourly. */
+export const schedules = (sweep: ReturnType<typeof sessionSweep>) => [
+  defineSchedule({ cron: '0 7 * * *', job: Digest }),
+  defineSchedule({ cron: '@hourly', job: sweep }),
+]

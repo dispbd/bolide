@@ -26,7 +26,8 @@ const app = await createApp({ modules: [authModule({ store: redisStore(redis) })
 ## Sessions
 
 - `authModule({ store, ttl, cookie, trustedOrigins })` is global and provides `CurrentSession`. Add the `Sessions` middleware app-wide: it writes the cookie and checks origins. Forgetting it gives a 500 with a message saying so.
-- `CurrentSession` (request-scoped) has `userId`, `data`, `login(userId, data?)`, `logout()` and `set(key, value)`. It reads the store only when a route or guard injects it.
+- `CurrentSession` (request-scoped) has `userId`, `data`, `login(userId, data?)`, `logout()`, `logoutEverywhere()`, `logoutOthers()` and `set(key, value)`. It reads the store only when a route or guard injects it.
+- `logoutEverywhere()` ends every session of the user, on every device; `logoutOthers()` keeps this one (with a new token). `UserSessions.revoke(userId)` does the same from anywhere, such as after a password reset. It works with any store: a revocation is one entry per user with the time it happened, and sessions that signed in before it are over. Each request with a session reads that entry too.
 - `login` always issues a new random token (256 bits), so a token planted before login is useless. The store keeps a SHA-256 hash of the token, so a leaked store holds no usable sessions.
 - Sessions last `ttl` (default 30 days) and are extended when used after half of it. An unknown or expired token clears the cookie.
 - The cookie is `HttpOnly; SameSite=Lax; Secure` by default (`cookie: { name, secure, sameSite, domain, path }`); responses that set it get `Cache-Control: no-store` unless they set their own.
@@ -39,7 +40,7 @@ The check compares `Origin` with the host in the request URL, so a proxy must pa
 
 ## Stores
 
-`memorySessionStore()` (default) for development and tests. Any `@bolide/cache` driver has the same shape, so `redisStore(client)` from `@bolide/cache` works for production. A store built from config can be a service: `authModule({ store: RedisStore, imports: [configModule] })`.
+`memorySessionStore()` (default) for development and tests. `postgresSessionStore(sql, { table })` keeps sessions in a Postgres table (`bolide_sessions`), created at boot, for apps that run on Postgres alone. Any `@bolide/cache` driver has the same shape, so `redisStore(client)` from `@bolide/cache` works too. A store built from config can be a service: `authModule({ store: RedisStore, imports: [configModule] })`.
 
 ## Passwords
 
@@ -54,4 +55,4 @@ const admin = defineGuard({ name: 'admin', inject: { session: CurrentSession, us
 // use: [authenticated, admin]
 ```
 
-Not included yet: OAuth and social login, 2FA, passkeys, "sign out everywhere". The store and session interfaces leave room for them as separate packages.
+Not included yet: 2FA, passkeys. The store and session interfaces leave room for them.

@@ -1,8 +1,9 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
-import { defineMutator, defineShape, defineTable, MutatorError, t } from '@bolide/data'
+import { defineMutator, defineShape, defineTable, MutatorError, query, t } from '@bolide/data'
 import { createClient, MutationRejected, type SyncSink, type SyncTransport } from '../src/index.ts'
+import { visibleIn } from '../src/client.ts'
 
 const todos = defineTable('todos', { id: t.uuid().primaryKey(), title: t.text(), done: t.boolean().default(false), ownerId: t.uuid() })
 const mine = defineShape('todos.mine', todos, { where: ({ userId }) => (userId ? { ownerId: userId } : false) })
@@ -37,7 +38,7 @@ const bob = crypto.randomUUID()
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 /** A fake server: answers mutations with `answer`, and syncs back what it accepted. */
-function setup(answer: (name: string, input: Record<string, unknown>) => Response | Promise<Response> | 'offline' = () => Response.json({ txid: '1' })) {
+function setup(answer: (name: string, input: Record<string, unknown>) => Response | Promise<Response> | 'offline' = () => Response.json({ txid: '1' }), confirmTimeout = 50) {
   const sinks = new Map<string, SyncSink>()
   let stopped = 0
   const transport: SyncTransport = {
@@ -52,7 +53,7 @@ function setup(answer: (name: string, input: Record<string, unknown>) => Respons
     transport,
     mutators: [create, toggle, giveAway, archive],
     userId: () => ann,
-    confirmTimeout: 50,
+    confirmTimeout,
     retry: { initial: 1, max: 4 },
     fetch: async (_url, init) => {
       const body = JSON.parse(String(init!.body)) as { name: string; input: Record<string, unknown> }
@@ -87,6 +88,45 @@ describe('client', () => {
     assert.equal(m.status, 'confirmed')
     assert.deepEqual(view.rows(), [{ id, title: 'Buy milk', done: false, ownerId: ann }])
     assert.equal(client.pending().length, 0)
+  })
+
+  test('a mutation whose changes come in a load after a must-refetch is confirmed by its snapshot', async () => {
+    const { client, view, sinks } = setup(() => Response.json({ txid: '4294967298' /* epoch 1, xid 2 */ }), 60_000)
+    const sink = sinks.get('todos.mine')!
+    sink.upToDate()
+    await view.ready
+    const id = crypto.randomUUID()
+    const m = client.mutate(create, { id, title: 'Shared' })
+    await tick()
+    assert.equal(m.status, 'sent')
+    // A load in which the transaction was still running doesn't confirm it.
+    sink.reset()
+    sink.changes([], [])
+    sink.snapshot!({ xmin: '4294967297', xmax: '4294967300', xip: ['4294967298'] })
+    await tick()
+    assert.equal(m.status, 'sent')
+    sink.reset()
+    sink.changes([{ type: 'insert', row: row(id, 'Shared') }], [])
+    sink.snapshot!({ xmin: '4294967299', xmax: '4294967300', xip: [] })
+    await m.done
+    assert.deepEqual(view.rows().map((r) => r.title), ['Shared'])
+  })
+
+  test('a txid that a loaded snapshot already shows confirms when the answer comes', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const { client, view, sinks } = setup(async () => (await gate, Response.json({ txid: '7' })), 60_000)
+    const sink = sinks.get('todos.mine')!
+    const id = crypto.randomUUID()
+    const m = client.mutate(create, { id, title: 'Early' })
+    await m.applied
+    sink.changes([{ type: 'insert', row: row(id, 'Early') }], [])
+    sink.snapshot!({ xmin: '5', xmax: '9', xip: ['6'] })
+    sink.upToDate()
+    await view.ready
+    release()
+    await m.done
+    assert.equal(m.status, 'confirmed')
   })
 
   test('a rejection rolls the change back and every later change that built on it', async () => {
@@ -257,6 +297,114 @@ describe('client', () => {
     off()
     await tick()
     assert.equal(stopped(), 1, 'stopped once nobody came back')
+    client.close()
+  })
+})
+
+describe('visibleIn', () => {
+  const snap = { xmin: '100', xmax: '110', xip: ['105'] }
+  test('follows Postgres snapshot rules', () => {
+    assert.equal(visibleIn('99', snap), true)
+    assert.equal(visibleIn('104', snap), true)
+    assert.equal(visibleIn('105', snap), false, 'in progress')
+    assert.equal(visibleIn('110', snap), false, 'after the snapshot')
+    assert.equal(visibleIn('nope', snap), false)
+  })
+  test('places a 32-bit xid in the snapshot epoch', () => {
+    const e = 2n ** 32n
+    const wrapped = { xmin: String(3n * e - 5n), xmax: String(3n * e + 5n), xip: [] }
+    assert.equal(visibleIn(String(2 ** 32 - 10), wrapped), true, 'end of the previous epoch')
+    assert.equal(visibleIn('3', wrapped), true)
+    assert.equal(visibleIn('7', wrapped), false)
+    assert.equal(visibleIn(String(3n * e + 3n), wrapped), true, 'a full xid8 works too')
+  })
+})
+
+describe('tx.find in the browser', () => {
+  test('reads synced and pending rows, resolving query() from local rows', async () => {
+    const members = defineTable('members', { id: t.text().primaryKey(), listId: t.uuid(), userId: t.uuid() })
+    const items = defineTable('items', { id: t.uuid().primaryKey(), listId: t.uuid(), title: t.text() })
+    const allMembers = defineShape('members.all', members)
+    const allItems = defineShape('items.all', items)
+    let seen: string[] = []
+    const add = defineMutator({ name: 'items.add', input: z.object({ id: z.uuid(), listId: z.uuid() }), run: async ({ tx, input }) => void (await tx.insert(items, { id: input.id, listId: input.listId, title: 'new' })) })
+    const look = defineMutator({
+      name: 'items.look',
+      input: z.object({}),
+      async run({ tx, userId }) {
+        seen = (await tx.find(items, { listId: { in: query(members, 'listId', { userId: userId! }) } })).map((r) => r.title).sort()
+      },
+    })
+    const sinks = new Map<string, SyncSink>()
+    const client = createClient({
+      transport: { subscribe: ({ shape }, sink) => (sinks.set(shape.name, sink), () => {}) },
+      mutators: [add, look],
+      userId: () => ann,
+      fetch: async () => new Promise<Response>(() => {}),
+    })
+    client.shape(allMembers).subscribe(() => {})
+    client.shape(allItems).subscribe(() => {})
+    const [mine, theirs] = [crypto.randomUUID(), crypto.randomUUID()]
+    sinks.get('members.all')!.changes([{ type: 'insert', row: { id: 'a', list_id: mine, user_id: ann } }, { type: 'insert', row: { id: 'b', list_id: theirs, user_id: bob } }], [])
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: crypto.randomUUID(), list_id: mine, title: 'synced' } }, { type: 'insert', row: { id: crypto.randomUUID(), list_id: theirs, title: 'hidden' } }], [])
+    await tick()
+    await client.mutate(add, { id: crypto.randomUUID(), listId: mine }).applied
+    await client.mutate(look, {}).applied
+    assert.deepEqual(seen, ['new', 'synced'])
+    client.close()
+  })
+})
+
+describe('shapes with params', () => {
+  test('each params value is its own stream, asked for with its args', async () => {
+    const ofOwner = defineShape('todos.ofOwner', todos, { params: z.object({ ownerId: z.uuid() }), where: ({ params }) => ({ ownerId: params.ownerId }) })
+    const urls: string[] = []
+    const sinks: SyncSink[] = []
+    const client = createClient({
+      transport: { subscribe: ({ url }, sink) => (urls.push(url), sinks.push(sink), () => {}) },
+      mutators: [create],
+      userId: () => ann,
+      fetch: async () => new Promise<Response>(() => {}),
+    })
+    const annsView = client.shape(ofOwner.with({ ownerId: ann }))
+    const bobsView = client.shape(ofOwner.with({ ownerId: bob }))
+    annsView.subscribe(() => {})
+    bobsView.subscribe(() => {})
+    client.shape(ofOwner.with({ ownerId: ann })).subscribe(() => {})
+    assert.deepEqual(urls, [`/api/data/shape/todos.ofOwner?args=${encodeURIComponent(JSON.stringify({ ownerId: ann }))}`, `/api/data/shape/todos.ofOwner?args=${encodeURIComponent(JSON.stringify({ ownerId: bob }))}`])
+    sinks[1]!.changes([{ type: 'insert', row: row(crypto.randomUUID(), 'Bob’s', false, bob) }], [])
+    await tick()
+    assert.deepEqual([annsView.rows().length, bobsView.rows().length], [0, 1])
+    // Ann's pending todo shows where the rule (with its params) says it belongs.
+    await client.mutate(create, { id: crypto.randomUUID(), title: 'Mine' }).applied
+    assert.deepEqual([annsView.rows().length, bobsView.rows().length], [1, 1])
+    assert.throws(() => client.shape(ofOwner as never), /takes params: sync todos.ofOwner.with/)
+    client.close()
+  })
+})
+
+describe('foreign keys in the browser', () => {
+  test('deleting a row deletes or clears the rows that point at it, as the server will', async () => {
+    const lists = defineTable('lists', { id: t.uuid().primaryKey(), name: t.text() })
+    const items = defineTable('items', { id: t.uuid().primaryKey(), listId: t.uuid().references(() => lists, { onDelete: 'cascade' }), title: t.text() })
+    const notes = defineTable('notes', { id: t.uuid().primaryKey(), itemId: t.uuid().nullable().references(() => items, { onDelete: 'set null' }) })
+    const dropList = defineMutator({ name: 'lists.drop', input: z.object({ id: z.uuid() }), run: async ({ tx, input }) => tx.delete(lists, input.id) })
+    const sinks = new Map<string, SyncSink>()
+    const client = createClient({
+      transport: { subscribe: ({ shape }, sink) => (sinks.set(shape.name, sink), () => {}) },
+      mutators: [dropList],
+      userId: () => ann,
+      fetch: async () => new Promise<Response>(() => {}),
+    })
+    const views = [defineShape('lists.all', lists), defineShape('items.all', items), defineShape('notes.all', notes)].map((sh) => client.shape(sh))
+    for (const v of views) v.subscribe(() => {})
+    const [l1, l2, i1, i2, n1] = Array.from({ length: 5 }, () => crypto.randomUUID())
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: l1, name: 'a' } }, { type: 'insert', row: { id: l2, name: 'b' } }], [])
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: i1, list_id: l1, title: 'x' } }, { type: 'insert', row: { id: i2, list_id: l2, title: 'y' } }], [])
+    sinks.get('notes.all')!.changes([{ type: 'insert', row: { id: n1, item_id: i1 } }], [])
+    await tick()
+    await client.mutate(dropList, { id: l1 }).applied
+    assert.deepEqual(views.map((v) => v.rows()), [[{ id: l2, name: 'b' }], [{ id: i2, listId: l2, title: 'y' }], [{ id: n1, itemId: null }]])
     client.close()
   })
 })

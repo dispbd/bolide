@@ -3,18 +3,22 @@ import {
   checkInsert,
   checkPatch,
   fromSqlRow,
+  isQuery,
   MutatorError,
   normalizeRow,
+  stableJson,
   withDefaults,
   type AnyMutator,
   type AnyShape,
   type AnyTable,
+  type ColumnDef,
   type MutatorInput,
   type MutatorTx,
   type ShapeRow,
+  type Where,
 } from '@bolide/data'
 import type { ClientStorage } from './storage.ts'
-import type { SyncChange, SyncPosition, SyncTransport } from './transport.ts'
+import type { SyncChange, SyncPosition, SyncSnapshot, SyncTransport } from './transport.ts'
 import { matches } from './where.ts'
 
 type Rows = Map<string, Record<string, unknown>>
@@ -156,12 +160,17 @@ export function createClient(options: ClientOptions) {
     mutators.set(m.name, m)
   }
 
+  /** By shape name, plus its params for a shape made by `with(params)`. */
   const shapes = new Map<string, ShapeState>()
+  const definitions = new Map<string, unknown>()
   const pending: PendingMutation[] = []
   /** Table name → rows as the UI sees them: synced rows of every active shape, then pending writes. */
   let view = new Map<string, Rows>()
   const seenTxids = new Set<string>()
   const txidWaiters = new Map<string, () => void>()
+  /** The snapshot each shape's rows were last loaded in. */
+  const snapshots = new Map<ShapeState, SyncSnapshot>()
+  const inSnapshot = (txid: string) => [...snapshots.values()].some((s) => visibleIn(txid, s))
 
   // ---- status and storage ----
 
@@ -217,6 +226,12 @@ export function createClient(options: ClientOptions) {
         const row = tableView(v, table).get(String(id))
         return row ? (structuredClone(row) as never) : undefined
       },
+      async find(table, where = {}) {
+        const w = resolveQueries(v, table, where as Where<AnyTable>)
+        const out: Record<string, unknown>[] = []
+        for (const row of tableView(v, table).values()) if (matches(table, row, w)) out.push(structuredClone(row))
+        return out as never
+      },
       async insert(table, row) {
         const issues = checkInsert(table, row)
         if (issues.length) invalid(issues)
@@ -241,11 +256,47 @@ export function createClient(options: ClientOptions) {
         ops.push({ table, type: 'put', key, row: next })
       },
       async delete(table, id) {
-        const key = String(id)
-        tableView(v, table).delete(key)
-        ops.push({ table, type: 'delete', key })
+        remove(table, String(id))
       },
     }
+
+    /** Deletes a row, then does what the server's foreign keys will: cascade, or set the column to null. */
+    function remove(table: AnyTable, key: string) {
+      const rows = tableView(v, table)
+      rows.delete(key)
+      ops.push({ table, type: 'delete', key })
+      for (const child of new Set([...shapes.values()].map((s) => s.shape.table))) {
+        for (const [col, def] of Object.entries(child.columns) as [string, ColumnDef][]) {
+          if (!def.onDelete || def.references?.().name !== table.name) continue
+          for (const [k, row] of [...tableView(v, child)]) {
+            if (row[col] === null || row[col] === undefined || String(row[col]) !== key) continue
+            if (def.onDelete === 'cascade') remove(child, k)
+            else {
+              const next = { ...row, [col]: null }
+              tableView(v, child).set(k, next)
+              ops.push({ table: child, type: 'put', key: k, row: next })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /** Turns each `{ in: query(...) }` into the list of values the local rows give, so `matches` can decide it. */
+  function resolveQueries(v: Map<string, Rows>, table: AnyTable, where: Where<AnyTable>): Where<AnyTable> {
+    const out: Record<string, unknown> = {}
+    for (const [k, cond] of Object.entries(where)) {
+      const sub = cond !== null && typeof cond === 'object' && 'in' in cond && isQuery(cond.in) ? cond.in : undefined
+      if (!sub) {
+        out[k] = cond
+        continue
+      }
+      const inner = resolveQueries(v, sub.table, sub.where)
+      const values = new Set<unknown>()
+      for (const row of tableView(v, sub.table).values()) if (matches(sub.table, row, inner)) values.add(row[sub.column])
+      out[k] = { in: [...values].filter((x) => x !== null && x !== undefined) }
+    }
+    return out as Where<AnyTable>
   }
 
   async function runLocal(p: PendingMutation, v: Map<string, Rows>): Promise<void> {
@@ -336,13 +387,16 @@ export function createClient(options: ClientOptions) {
   // ---- shapes ----
 
   function shape<S extends AnyShape>(sh: S): ShapeView<ShapeRow<S>> {
-    let s = shapes.get(sh.name)
-    if (s && s.shape !== sh) throw new TypeError(`two shapes are named "${sh.name}".`)
+    if (sh.params) throw new TypeError(`shape "${sh.name}" takes params: sync ${sh.name}.with({ ... }) instead.`)
+    const def = sh.of ?? sh
+    if ((definitions.get(sh.name) ?? def) !== def) throw new TypeError(`two shapes are named "${sh.name}".`)
+    definitions.set(sh.name, def)
+    let s = shapes.get(shapeId(sh))
     if (!s) {
       let markReady = () => {}
       const ready = new Promise<void>((r) => (markReady = r))
       s = { shape: sh, rows: new Map(), status: 'loading', listeners: new Set(), view: [], ready, markReady }
-      shapes.set(sh.name, s)
+      shapes.set(shapeId(sh), s)
     }
     const state = s
     return {
@@ -361,6 +415,7 @@ export function createClient(options: ClientOptions) {
             setTimeout(() => {
               if (state.listeners.size || !state.stop) return
               flushShapeSave(state)
+              snapshots.delete(state)
               state.stop()
               state.stop = undefined
               state.rows.clear()
@@ -379,7 +434,7 @@ export function createClient(options: ClientOptions) {
     }
     const open = (resume?: SyncPosition) =>
       options.transport.subscribe(
-        { url: `${base}/shape/${encodeURIComponent(sh.name)}`, shape: sh, headers, ...(resume ? { resume } : {}) },
+        { url: `${base}/shape/${encodeURIComponent(sh.name)}${sh.args === undefined ? '' : `?args=${encodeURIComponent(stableJson(sh.args))}`}`, shape: sh, headers, ...(resume ? { resume } : {}) },
         {
           changes: (changes, txids) => {
             setStatus({ online: true })
@@ -396,11 +451,16 @@ export function createClient(options: ClientOptions) {
               notify()
             })
           },
+          snapshot: (snapshot) => {
+            snapshots.set(state, snapshot)
+            for (const [t, done] of [...txidWaiters]) if (visibleIn(t, snapshot)) done()
+          },
           reset: () => {
+            snapshots.delete(state)
             state.rows.clear()
             clearTimeout(state.saveTimer)
             state.saveTimer = undefined
-            write((st) => st.delete(shapeKey(sh.name)), 'delete')
+            write((st) => st.delete(shapeKey(shapeId(sh))), 'delete')
             void rebuild()
           },
           error: () => {
@@ -420,7 +480,7 @@ export function createClient(options: ClientOptions) {
     void (async () => {
       let resume: SyncPosition | undefined
       try {
-        const saved = (await storage.get(shapeKey(sh.name))) as SavedShape | undefined
+        const saved = (await storage.get(shapeKey(shapeId(sh)))) as SavedShape | undefined
         const columns = sh.columns as string[]
         if (saved && !state.stop && saved.columns.join() === columns.join()) {
           for (const row of saved.rows) state.rows.set(keyOf(sh.table, row), row)
@@ -456,7 +516,7 @@ export function createClient(options: ClientOptions) {
     clearTimeout(state.saveTimer)
     state.saveTimer = undefined
     const saved: SavedShape = { columns: [...(state.shape.columns as string[])], rows: [...state.rows.values()], position: state.position }
-    write((st) => st.set(shapeKey(state.shape.name), saved))
+    write((st) => st.set(shapeKey(shapeId(state.shape)), saved))
   }
 
   // ---- mutations ----
@@ -614,7 +674,7 @@ export function createClient(options: ClientOptions) {
   async function confirm(p: PendingMutation, txid: string | undefined) {
     const synced = new Set([...shapes.values()].filter((s) => s.stop).map((s) => s.shape.table))
     const waits = p.ops.some((op) => synced.has(op.table))
-    if (txid !== undefined && waits && !seenTxids.has(txid)) {
+    if (txid !== undefined && waits && !seenTxids.has(txid) && !inSnapshot(txid)) {
       const id = txid
       await new Promise<void>((resolve) => {
         const timer = setTimeout(done, confirmTimeout)
@@ -703,3 +763,22 @@ function sameRows(a: readonly Record<string, unknown>[], b: readonly Record<stri
   return true
 }
 
+
+const shapeId = (sh: AnyShape) => (sh.args === undefined ? sh.name : `${sh.name}?${stableJson(sh.args)}`)
+
+/**
+ * Does `snapshot` show transaction `txid`? Txids from the server are 32-bit (`xid`) while snapshots are 64-bit
+ * (`xid8`), so the txid is first placed in the snapshot's epoch, the way the server does.
+ */
+export function visibleIn(txid: string, snapshot: SyncSnapshot): boolean {
+  let id: bigint
+  try {
+    id = BigInt(txid)
+  } catch {
+    return false
+  }
+  const xmax = BigInt(snapshot.xmax)
+  const full = xmax + BigInt.asIntN(32, id - BigInt.asUintN(32, xmax))
+  if (full < BigInt(snapshot.xmin)) return true
+  return full < xmax && !snapshot.xip.some((x) => BigInt(x) === full)
+}

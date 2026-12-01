@@ -17,6 +17,16 @@ export const shapeMessage = (table: string, op: 'insert' | 'update' | 'delete', 
 export const upToDate = { headers: { control: 'up-to-date' } }
 export const mustRefetch = [{ headers: { control: 'must-refetch' } }]
 
+/**
+ * Ends a load with the Postgres snapshot (`pg_current_snapshot()`, `xmin:xmax:xip,...`) its rows were read in,
+ * as Electric does. A client waiting for a txid that never shows up as a change (the load came after a
+ * must-refetch) can tell from it that the rows already include that transaction.
+ */
+export const snapshotEnd = (snapshot: string) => {
+  const [xmin, xmax, xip] = snapshot.split(':') as [string, string, string]
+  return { headers: { control: 'snapshot-end', xmin, xmax, xip_list: xip ? xip.split(',') : [] } }
+}
+
 export function shapeResponse(handle: string) {
   return (body: unknown, headers: Record<string, string> = {}, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'electric-handle': handle, ...headers } })

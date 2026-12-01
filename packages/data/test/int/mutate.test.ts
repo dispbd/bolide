@@ -46,6 +46,13 @@ const broken = defineMutator({
     await tx.update(todos, input.id, { title: 42 as never })
   },
 })
+const finishAll = defineMutator({
+  name: 'todos.finishAll',
+  input: z.object({}),
+  async run({ tx, userId }) {
+    for (const todo of await tx.find(todos, { ownerId: userId!, done: false })) await tx.update(todos, todo.id, { done: true })
+  },
+})
 const Audit = defineService({ name: 'Audit', factory: () => [] as string[] })
 const rename = defineMutator({ name: 'todos.rename', input: z.object({ id: z.uuid(), title: z.string() }), run: () => {} })
 const renameOnServer = onServer(rename, {
@@ -69,7 +76,7 @@ describe('mutations on Postgres', () => {
     app = await createApp({
       modules: [
         defineModule({ name: 'app', global: true, providers: [CurrentUser, Audit], exports: [CurrentUser, Audit] }),
-        dataModule({ sql, tables: [todos], mutators: [create, toggle, broken, renameOnServer], userId: CurrentUser }),
+        dataModule({ sql, tables: [todos], mutators: [create, toggle, broken, renameOnServer, finishAll], userId: CurrentUser }),
       ],
       logger: createLogger({ write: () => {} }),
     })
@@ -124,6 +131,31 @@ describe('mutations on Postgres', () => {
     const res = await send('todos.broken', { id: half })
     assert.deepEqual([res.status, res.body.message], [400, 'todos.title: expected a string'])
     assert.equal(await row(half), undefined, 'the insert before the failure was rolled back')
+  })
+
+  test('find reads the rows that match, typed like get', async () => {
+    current = bob
+    const ids = [crypto.randomUUID(), crypto.randomUUID()]
+    for (const id of ids) await send('todos.create', { id, title: 'b' })
+    await send('todos.toggle', { id: ids[0] })
+    assert.equal((await send('todos.finishAll', {})).status, 200)
+    assert.deepEqual(await sql.unsafe(`select done from todos where owner_id = $1`, [bob]).then((r) => r.map((x) => x.done)), [true, true])
+    current = ann
+    let found: unknown[] = []
+    const peek = defineMutator({ name: 'todos.peek', input: z.object({}), run: async ({ tx }) => void (found = await tx.find(todos, { ownerId: bob, dueAt: { lt: '2026-11-13T00:00:00Z' } })) })
+    const other = await createApp({
+      modules: [dataModule({ sql, tables: [todos], mutators: [peek] })],
+      logger: createLogger({ write: () => {} }),
+    })
+    try {
+      const res = await other.fetch(new Request('http://x/api/data/mutate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: crypto.randomUUID(), name: 'todos.peek', input: {} }) }))
+      assert.equal(res.status, 200)
+    } finally {
+      await other.close()
+    }
+    assert.equal(found.length, 2)
+    const first = found[0] as { ownerId: string; meta: unknown; dueAt: unknown }
+    assert.deepEqual([first.ownerId, first.meta, typeof first.dueAt], [bob, { tags: ['new'] }, 'string'])
   })
 
   test('onServer bodies get injected services', async () => {

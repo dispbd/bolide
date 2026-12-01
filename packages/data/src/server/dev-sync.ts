@@ -1,7 +1,7 @@
 import type { AnyTable } from '../table.ts'
 import type { SqlClient } from './migrate.ts'
 import type { SyncSource, WhereSql } from './shapes.ts'
-import { hash, PAGE, project, q, shapeHandle, shapeMessage as message, upToDate, waiter as wait } from './sync-protocol.ts'
+import { hash, PAGE, project, q, shapeHandle, shapeMessage as message, snapshotEnd, upToDate, waiter as wait } from './sync-protocol.ts'
 
 const CHANNEL = 'bolide_changes'
 
@@ -142,13 +142,15 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
           lastPrune = Date.now()
           await sql.unsafe(`delete from bolide_changes where at < now() - make_interval(secs => $1)`, [keep / 1000])
         }
-        const { rows, last } = await sql.begin(async (tx) => {
+        const { rows, last, snapshot } = await sql.begin(async (tx) => {
           await tx.unsafe('set transaction isolation level repeatable read')
-          const [{ last }] = (await tx.unsafe(`select coalesce(max(id), 0)::text as last from bolide_changes`)) as [{ last: string }]
+          const [{ last, snapshot }] = (await tx.unsafe(
+            `select coalesce(max(id), 0)::text as last, pg_current_snapshot()::text as snapshot from bolide_changes`,
+          )) as [{ last: string; snapshot: string }]
           const rows = await tx.unsafe(`select to_jsonb(t) as row from ${q(table)} t${where.sql ? ` where ${where.sql}` : ''}`, where.params)
-          return { rows, last }
+          return { rows, last, snapshot }
         })
-        const body = [...rows.map((r) => message(table, 'insert', project(r.row as Record<string, unknown>, columns))), upToDate]
+        const body = [...rows.map((r) => message(table, 'insert', project(r.row as Record<string, unknown>, columns))), snapshotEnd(snapshot), upToDate]
         return json(body, { 'electric-offset': `${last}_0`, 'electric-schema': '{}', 'electric-up-to-date': '' })
       }
 

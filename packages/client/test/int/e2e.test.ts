@@ -15,6 +15,7 @@ import {
   defineShape,
   defineTable,
   MutatorError,
+  query,
   t,
 } from "@bolide/data";
 import {
@@ -66,6 +67,21 @@ const rename = defineMutator({
   },
 });
 
+// Items show to the members of their list: a new membership changes which rows the shape has (a must-refetch).
+const members = defineTable("members", { id: t.text().primaryKey(), listId: t.uuid(), userId: t.uuid() });
+const items = defineTable("items", { id: t.uuid().primaryKey(), listId: t.uuid(), title: t.text() });
+const myItems = defineShape("items.mine", items, {
+  where: ({ userId }) => (userId ? { listId: { in: query(members, "listId", { userId }) } } : false),
+});
+const startList = defineMutator({
+  name: "lists.start",
+  input: z.object({ listId: z.uuid(), itemId: z.uuid(), title: z.string() }),
+  async run({ tx, input, userId }) {
+    await tx.insert(members, { id: `${input.listId}:${userId}`, listId: input.listId, userId: userId! });
+    await tx.insert(items, { id: input.itemId, listId: input.listId, title: input.title });
+  },
+});
+
 const UserId = defineService({
   name: "UserId",
   scope: "request",
@@ -75,7 +91,7 @@ const UserId = defineService({
 
 // The same loop on each source; Electric only when ELECTRIC_URL points at a running one (`npm run db:up`).
 const electricUrl = process.env.ELECTRIC_URL;
-for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : [])] as const)
+for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : [])] as const) {
 describe(`end to end on Postgres (${source})`, () => {
   const schema = `bolide_e2e_${source.toLowerCase()}_${process.pid}`;
   const slot = `bolide_e2e_${process.pid}`;
@@ -86,7 +102,7 @@ describe(`end to end on Postgres (${source})`, () => {
   let app: App;
   before(async () => {
     await admin.unsafe(`create schema ${schema}`);
-    await sql.unsafe(schemaSql([todos])) // postgresSync installs its change log on first use;
+    await sql.unsafe(schemaSql([todos, members, items])) // postgresSync installs its change log on first use;
     app = await createApp({
       modules: [
         defineModule({
@@ -97,9 +113,9 @@ describe(`end to end on Postgres (${source})`, () => {
         }),
         dataModule({
           sql,
-          tables: [todos],
-          mutators: [create, rename],
-          shapes: [mine],
+          tables: [todos, members, items],
+          mutators: [create, rename, ...(source === "electric" ? [] : [startList])],
+          shapes: [mine, ...(source === "electric" ? [] : [myItems])],
           sync:
             source === "postgresSync"
               ? postgresSync(sql, { longPoll: 2000 })
@@ -132,7 +148,7 @@ describe(`end to end on Postgres (${source})`, () => {
     }) as typeof globalThis.fetch;
     const client = createClient({
       transport: electricTransport({ origin: "http://app.test", fetch }),
-      mutators: [create, rename],
+      mutators: [create, rename, startList],
       userId: () => user,
       fetch,
       confirmTimeout: 5000,
@@ -217,6 +233,29 @@ describe(`end to end on Postgres (${source})`, () => {
     }
   });
 
+  // electric() refuses rules that read other tables.
+  if (source !== "electric")
+  test("a change that makes the shape load again is confirmed by the load's snapshot, without waiting for a txid", async () => {
+    const ann = crypto.randomUUID();
+    const tab = browser(ann);
+    const view = tab.client.shape(myItems);
+    view.subscribe(() => {});
+    try {
+      await view.ready;
+      const listId = crypto.randomUUID();
+      const itemId = crypto.randomUUID();
+      const t0 = Date.now();
+      const m = tab.client.mutate(startList, { listId, itemId, title: "First" });
+      await m.done;
+      assert.equal(m.status, "confirmed");
+      assert.ok(Date.now() - t0 < 2500, `confirmed in ${Date.now() - t0} ms, not after confirmTimeout`);
+      assert.deepEqual(view.rows(), [{ id: itemId, listId, title: "First" }]);
+    } finally {
+      tab.client.close();
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  });
+
   test("a reload shows the saved rows and resumes the stream, which brings what changed meanwhile", async () => {
     const ann = crypto.randomUUID();
     const storage = memoryStorage();
@@ -248,3 +287,4 @@ describe(`end to end on Postgres (${source})`, () => {
     }
   });
 });
+}

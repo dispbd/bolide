@@ -2,6 +2,7 @@ import type { ColumnDef } from '../columns.ts'
 import { MutatorError, type MutatorTx } from '../mutator.ts'
 import { checkInsert, checkPatch, fromSqlRow, normalizeRow, withDefaults, type AnyTable } from '../table.ts'
 import type { SqlQuery } from './migrate.ts'
+import { whereSql } from './shapes.ts'
 
 type Def = ColumnDef & { sqlName: string }
 
@@ -39,6 +40,13 @@ export function postgresTx(sql: SqlQuery, tables: ReadonlySet<AnyTable>): Mutato
       // FOR UPDATE: a mutator that reads, then writes, doesn't lose a concurrent change.
       const [row] = await sql.unsafe(`select ${selectList(table)} from ${q(table.name)} where ${pk(table)} = $1 for update`, [id])
       return row ? normalizeRow(table, fromSqlRow(table, row)) : undefined
+    },
+    async find(table, where = {}) {
+      known(table)
+      const w = whereSql(table, where as never)
+      for (const d of w.deps ?? []) if (![...tables].some((t) => t.name === d.table)) throw new Error(`table "${d.table}" is not in dataModule({ tables }).`)
+      const rows = await sql.unsafe(`select ${selectList(table)} from ${q(table.name)}${w.sql ? ` where ${w.sql}` : ''}`, w.params)
+      return rows.map((r) => normalizeRow(table, fromSqlRow(table, r))) as never
     },
     async insert(table, row) {
       known(table)

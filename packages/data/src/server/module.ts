@@ -1,7 +1,7 @@
 import { BolideError, defineModule, defineRoute, defineService, defineValue, HttpError, Log, type AnyService, type Deps, type Module, type Resolved, type Service } from '@bolide/core'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { checkInput, MutatorError, type AnyMutator, type MutatorContext } from '../mutator.ts'
-import type { AnyShape } from '../shape.ts'
+import type { AnyShapeDefinition } from '../shape.ts'
 import type { AnyTable } from '../table.ts'
 import type { SqlClient } from './migrate.ts'
 import { postgresTx } from './pg-tx.ts'
@@ -44,7 +44,7 @@ export interface DataModuleOptions {
    */
   userId?: Service<string | undefined, any>
   /** Shapes the browser may sync. Each is served at `GET {prefix}/shape/{name}` with its read rule applied. */
-  shapes?: readonly AnyShape[]
+  shapes?: readonly AnyShapeDefinition[]
   /** Where shapes come from: `electric({ url })`. Needed when there are shapes. */
   sync?: SyncSource
   /** Where the routes live. Default `/api/data`: `POST /api/data/mutate`. */
@@ -95,7 +95,7 @@ export function dataModule(options: DataModuleOptions): Module {
     if (entries.has(mutator.name)) throw new BolideError(`dataModule: two mutators are named "${mutator.name}". Pass either the mutator or its onServer() version, once.`)
     entries.set(mutator.name, m.kind === 'server-mutator' ? { mutator, server: m } : { mutator })
   }
-  const shapes = new Map<string, AnyShape>()
+  const shapes = new Map<string, AnyShapeDefinition>()
   for (const sh of options.shapes ?? []) {
     if (shapes.has(sh.name)) throw new BolideError(`dataModule: two shapes are named "${sh.name}".`)
     if (!tables.has(sh.table)) throw new BolideError(`dataModule: shape "${sh.name}" reads table "${sh.table.name}", which is not in dataModule({ tables }).`)
@@ -104,11 +104,12 @@ export function dataModule(options: DataModuleOptions): Module {
   if (shapes.size && !options.sync) throw new BolideError('dataModule: shapes need a sync source. Pass sync: replicationSync(sql, { url }), postgresSync(sql) or electric({ url }).')
   // Try each rule with and without a user, to learn the other tables it reads before the first request.
   const syncTables = new Set([...shapes.values()].map((sh) => sh.table.name))
+  // A rule with params is learned at its first request instead.
   for (const sh of shapes.values())
-    for (const userId of [undefined, '00000000-0000-4000-8000-000000000000']) {
+    for (const userId of sh.params ? [] : [undefined, '00000000-0000-4000-8000-000000000000']) {
       let deps: { table: string }[] = []
       try {
-        const where = sh.where({ userId })
+        const where = sh.where({ userId, params: undefined })
         if (where !== false) deps = whereSql(sh.table, where).deps ?? []
       } catch {
         continue // the request will report it
@@ -196,7 +197,21 @@ export function dataModule(options: DataModuleOptions): Module {
     handler: async ({ request, params }, { userId, log, sync }) => {
       const sh = shapes.get(params.name)
       if (!sh) throw new HttpError(404, `no shape "${params.name}"`, undefined, 'unknown_shape')
-      let where = sh.where({ userId })
+      const url = new URL(request.url)
+      const args = url.searchParams.get('args')
+      let shapeParams: unknown
+      if (sh.params) {
+        let value: unknown
+        try {
+          value = JSON.parse(args ?? 'null')
+        } catch {
+          throw new HttpError(400, `shape "${sh.name}": args must be JSON`, undefined, 'invalid_params')
+        }
+        const checked = await sh.params['~standard'].validate(value)
+        if (checked.issues) throw new HttpError(400, `shape "${sh.name}": ${checked.issues.map((i) => i.message).join('; ')}`, undefined, 'invalid_params')
+        shapeParams = checked.value
+      } else if (args !== null) throw new HttpError(400, `shape "${sh.name}" takes no params`, undefined, 'invalid_params')
+      let where = sh.where({ userId, params: shapeParams })
       // `{ ownerId: userId }` with no user: refuse like `false` (a 500 would make the browser retry), and tell the developer once.
       const missing = where === false ? undefined : Object.keys(where).find((k) => (where as Record<string, unknown>)[k] === undefined)
       if (missing !== undefined) {
@@ -205,11 +220,14 @@ export function dataModule(options: DataModuleOptions): Module {
         where = false
       }
       if (where === false) throw new HttpError(userId === undefined ? 401 : 403, `shape "${sh.name}" is not readable here`)
+      const compiled = whereSql(sh.table, where)
+      if (compiled.deps?.length && !sync!.subqueries)
+        throw new Error(`shape "${sh.name}" reads ${compiled.deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync() or postgresSync().`)
       return sync!.fetchShape({
         table: sh.table.name,
         columns: shapeColumns(sh),
-        where: whereSql(sh.table, where),
-        protocol: new URL(request.url).searchParams,
+        where: compiled,
+        protocol: url.searchParams,
         signal: request.signal,
       })
     },

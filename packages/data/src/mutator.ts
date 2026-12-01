@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec'
+import type { Where } from './shape.ts'
 import type { AnyTable, Insert, Patch, Row } from './table.ts'
 
 /**
@@ -7,6 +8,11 @@ import type { AnyTable, Insert, Patch, Row } from './table.ts'
  */
 export interface MutatorTx {
   get<T extends AnyTable>(table: T, id: Row<T>[T['primaryKey']]): Promise<Row<T> | undefined>
+  /**
+   * The rows that match `where` (the same conditions as a shape's rule, `query(...)` included), in no
+   * particular order. In the browser it sees only the rows the client has synced, as `get` does.
+   */
+  find<T extends AnyTable>(table: T, where?: Where<T>): Promise<Row<T>[]>
   /** Inserts a row; columns with defaults may be left out. Returns the full row. */
   insert<T extends AnyTable>(table: T, row: Insert<T>): Promise<Row<T>>
   update<T extends AnyTable>(table: T, id: Row<T>[T['primaryKey']], patch: Patch<T>): Promise<void>

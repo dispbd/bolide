@@ -55,3 +55,15 @@ onServer(rename, {
     mail.send(1)
   },
 })
+
+// tx.find takes the table's where and gives its rows.
+defineMutator({
+  name: 'todos.find',
+  input: z.object({}),
+  async run({ tx }) {
+    const found: Row<typeof todos>[] = await tx.find(todos, { priority: { gte: 2 }, id: { in: query(tags, 'todoId') } })
+    void found
+    // @ts-expect-error priority is a number
+    await tx.find(todos, { priority: 'high' })
+  },
+})

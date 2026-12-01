@@ -74,6 +74,7 @@ export const toggle = defineMutator({
 ```
 
 - `tx.get`, `tx.insert`, `tx.update` and `tx.delete` take a table and are typed by it. Values are checked against the table on the server before they reach SQL. `tx.get` locks the row (`FOR UPDATE`), so read-then-write mutators don't lose concurrent changes.
+- `tx.find(table, where)` reads the rows that match, with the same conditions as a shape's rule (`query(...)` included), in no particular order and without locking them. In the browser it sees the rows the client has synced plus its pending changes, so a mutator that needs, say, the last card of a lane gets the same answer on both sides when the lane's shape is loaded.
 - `MutatorError` codes become HTTP statuses: `invalid_input` 400, `forbidden` 403, `not_found` 404, `conflict` 409. Any other error is a 500 and rolls the transaction back too.
 - `local: false` marks a mutator the browser can't run (it needs rows the browser doesn't have, or secrets): the browser sends it and waits.
 - Names are stable identifiers (`'todos.toggle'`): the browser sends them, so renaming one is a breaking change for open tabs.

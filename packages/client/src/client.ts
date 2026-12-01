@@ -3,6 +3,7 @@ import {
   checkInsert,
   checkPatch,
   fromSqlRow,
+  isQuery,
   MutatorError,
   normalizeRow,
   withDefaults,
@@ -12,6 +13,7 @@ import {
   type MutatorInput,
   type MutatorTx,
   type ShapeRow,
+  type Where,
 } from '@bolide/data'
 import type { ClientStorage } from './storage.ts'
 import type { SyncChange, SyncPosition, SyncSnapshot, SyncTransport } from './transport.ts'
@@ -220,6 +222,12 @@ export function createClient(options: ClientOptions) {
         const row = tableView(v, table).get(String(id))
         return row ? (structuredClone(row) as never) : undefined
       },
+      async find(table, where = {}) {
+        const w = resolveQueries(v, table, where as Where<AnyTable>)
+        const out: Record<string, unknown>[] = []
+        for (const row of tableView(v, table).values()) if (matches(table, row, w)) out.push(structuredClone(row))
+        return out as never
+      },
       async insert(table, row) {
         const issues = checkInsert(table, row)
         if (issues.length) invalid(issues)
@@ -249,6 +257,23 @@ export function createClient(options: ClientOptions) {
         ops.push({ table, type: 'delete', key })
       },
     }
+  }
+
+  /** Turns each `{ in: query(...) }` into the list of values the local rows give, so `matches` can decide it. */
+  function resolveQueries(v: Map<string, Rows>, table: AnyTable, where: Where<AnyTable>): Where<AnyTable> {
+    const out: Record<string, unknown> = {}
+    for (const [k, cond] of Object.entries(where)) {
+      const sub = cond !== null && typeof cond === 'object' && 'in' in cond && isQuery(cond.in) ? cond.in : undefined
+      if (!sub) {
+        out[k] = cond
+        continue
+      }
+      const inner = resolveQueries(v, sub.table, sub.where)
+      const values = new Set<unknown>()
+      for (const row of tableView(v, sub.table).values()) if (matches(sub.table, row, inner)) values.add(row[sub.column])
+      out[k] = { in: [...values].filter((x) => x !== null && x !== undefined) }
+    }
+    return out as Where<AnyTable>
   }
 
   async function runLocal(p: PendingMutation, v: Map<string, Rows>): Promise<void> {

@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
-import { defineMutator, defineShape, defineTable, MutatorError, t } from '@bolide/data'
+import { defineMutator, defineShape, defineTable, MutatorError, query, t } from '@bolide/data'
 import { createClient, MutationRejected, type SyncSink, type SyncTransport } from '../src/index.ts'
 import { visibleIn } from '../src/client.ts'
 
@@ -317,5 +317,40 @@ describe('visibleIn', () => {
     assert.equal(visibleIn('3', wrapped), true)
     assert.equal(visibleIn('7', wrapped), false)
     assert.equal(visibleIn(String(3n * e + 3n), wrapped), true, 'a full xid8 works too')
+  })
+})
+
+describe('tx.find in the browser', () => {
+  test('reads synced and pending rows, resolving query() from local rows', async () => {
+    const members = defineTable('members', { id: t.text().primaryKey(), listId: t.uuid(), userId: t.uuid() })
+    const items = defineTable('items', { id: t.uuid().primaryKey(), listId: t.uuid(), title: t.text() })
+    const allMembers = defineShape('members.all', members)
+    const allItems = defineShape('items.all', items)
+    let seen: string[] = []
+    const add = defineMutator({ name: 'items.add', input: z.object({ id: z.uuid(), listId: z.uuid() }), run: async ({ tx, input }) => void (await tx.insert(items, { id: input.id, listId: input.listId, title: 'new' })) })
+    const look = defineMutator({
+      name: 'items.look',
+      input: z.object({}),
+      async run({ tx, userId }) {
+        seen = (await tx.find(items, { listId: { in: query(members, 'listId', { userId: userId! }) } })).map((r) => r.title).sort()
+      },
+    })
+    const sinks = new Map<string, SyncSink>()
+    const client = createClient({
+      transport: { subscribe: ({ shape }, sink) => (sinks.set(shape.name, sink), () => {}) },
+      mutators: [add, look],
+      userId: () => ann,
+      fetch: async () => new Promise<Response>(() => {}),
+    })
+    client.shape(allMembers).subscribe(() => {})
+    client.shape(allItems).subscribe(() => {})
+    const [mine, theirs] = [crypto.randomUUID(), crypto.randomUUID()]
+    sinks.get('members.all')!.changes([{ type: 'insert', row: { id: 'a', list_id: mine, user_id: ann } }, { type: 'insert', row: { id: 'b', list_id: theirs, user_id: bob } }], [])
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: crypto.randomUUID(), list_id: mine, title: 'synced' } }, { type: 'insert', row: { id: crypto.randomUUID(), list_id: theirs, title: 'hidden' } }], [])
+    await tick()
+    await client.mutate(add, { id: crypto.randomUUID(), listId: mine }).applied
+    await client.mutate(look, {}).applied
+    assert.deepEqual(seen, ['new', 'synced'])
+    client.close()
   })
 })

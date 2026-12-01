@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
 import { createApp, createLogger, defineModule, defineRoute, HttpError, type LogRecord } from '@bolide/core'
-import { authenticated, authModule, CurrentSession, hashPassword, memorySessionStore, needsRehash, Sessions, verifyPassword } from '../src/index.ts'
+import { authenticated, authModule, CurrentSession, hashPassword, memorySessionStore, needsRehash, Sessions, UserSessions, verifyPassword } from '../src/index.ts'
 
 describe('passwords', () => {
   test('hash and verify, with salts and a self-describing format', async () => {
@@ -46,7 +46,9 @@ const me = defineRoute({ method: 'GET', path: '/me', inject: { session: CurrentS
 const secret = defineRoute({ method: 'GET', path: '/secret', use: [authenticated], handler: () => 'ok' })
 const theme = defineRoute({ method: 'POST', path: '/theme', inject: { session: CurrentSession }, handler: async (_c, { session }) => void (await session.set('theme', 'light')) })
 const logout = defineRoute({ method: 'POST', path: '/logout', inject: { session: CurrentSession }, handler: async (_c, { session }) => void (await session.logout()) })
-const routes = defineModule({ name: 'routes', routes: [login, me, secret, theme, logout] })
+const everywhere = defineRoute({ method: 'POST', path: '/logout/everywhere', inject: { session: CurrentSession }, handler: async (_c, { session }) => void (await session.logoutEverywhere()) })
+const others = defineRoute({ method: 'POST', path: '/logout/others', inject: { session: CurrentSession }, handler: async (_c, { session }) => void (await session.logoutOthers()) })
+const routes = defineModule({ name: 'routes', routes: [login, me, secret, theme, logout, everywhere, others] })
 const quiet = createLogger({ write: () => {} })
 
 function client(app: { fetch(r: Request): Promise<Response> }) {
@@ -96,6 +98,31 @@ describe('sessions', () => {
     assert.match(out.headers.get('set-cookie')!, /^sid=; .*Max-Age=0/)
     assert.equal(store.size, 0)
     assert.equal((await c.send('GET', '/secret')).status, 401)
+  })
+
+  test('signing out everywhere, or on other devices, ends the other sessions of the user only', async () => {
+    const app = await createApp({ modules: [authModule(), routes], use: [Sessions], logger: quiet })
+    const [phone, laptop, tablet] = [client(app), client(app), client(app)]
+    for (const c of [phone, laptop, tablet]) await c.send('POST', '/login', { name: 'ann', password: 'secret' })
+    users.set('bob', 'pw')
+    const bob = client(app)
+    await bob.send('POST', '/login', { name: 'bob', password: 'pw' })
+    const who = async (c: ReturnType<typeof client>) => (await (await c.send('GET', '/me')).json()).userId
+    await new Promise((r) => setTimeout(r, 2))
+    await laptop.send('POST', '/logout/others')
+    assert.deepEqual([await who(phone), await who(laptop), await who(tablet), await who(bob)], [null, 'ann', null, 'bob'])
+    assert.equal((await (await laptop.send('GET', '/me')).json()).data.theme, 'dark', 'the session keeps its data')
+    await phone.send('POST', '/login', { name: 'ann', password: 'secret' })
+    await new Promise((r) => setTimeout(r, 2))
+    await phone.send('POST', '/logout/everywhere')
+    assert.deepEqual([await who(phone), await who(laptop), await who(bob)], [null, null, 'bob'])
+    await bob.send('GET', '/me')
+    // From outside a request, after a password reset:
+    await new Promise((r) => setTimeout(r, 2))
+    await app.get(UserSessions).revoke('bob')
+    assert.equal(await who(bob), null)
+    await bob.send('POST', '/login', { name: 'bob', password: 'pw' })
+    assert.equal(await who(bob), 'bob', 'signing in again works')
   })
 
   test('the store keys sessions by a hash, never by the token itself', async () => {

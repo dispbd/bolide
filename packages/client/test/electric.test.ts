@@ -33,7 +33,7 @@ describe('electricTransport', () => {
     let upToDate!: () => void
     const ready = new Promise<void>((r) => (upToDate = r))
     const stop = electricTransport({ origin: 'http://app.test', fetch: fakeFetch }).subscribe(
-      { url: '/api/data/shape/todos.all', shape: all, headers: () => ({ authorization: 'Bearer x' }) },
+      { url: '/api/data/shape/todos.all?args=%7B%22a%22%3A1%7D', shape: all, headers: () => ({ authorization: 'Bearer x' }) },
       { changes: (changes, txids) => got.push({ changes, txids }), upToDate, reset: () => {}, snapshot: (s) => snapshots.push(s), error: (e) => assert.fail(String(e)) },
     )
     await ready
@@ -43,5 +43,6 @@ describe('electricTransport', () => {
     const first = new URL(asked[0]!)
     assert.equal(first.origin + first.pathname, 'http://app.test/api/data/shape/todos.all')
     assert.equal(first.searchParams.get('table'), null, 'the browser never names a table')
+    assert.equal(first.searchParams.get('args'), '{"a":1}', 'shape params ride along')
   })
 })

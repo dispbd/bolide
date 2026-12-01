@@ -354,3 +354,31 @@ describe('tx.find in the browser', () => {
     client.close()
   })
 })
+
+describe('shapes with params', () => {
+  test('each params value is its own stream, asked for with its args', async () => {
+    const ofOwner = defineShape('todos.ofOwner', todos, { params: z.object({ ownerId: z.uuid() }), where: ({ params }) => ({ ownerId: params.ownerId }) })
+    const urls: string[] = []
+    const sinks: SyncSink[] = []
+    const client = createClient({
+      transport: { subscribe: ({ url }, sink) => (urls.push(url), sinks.push(sink), () => {}) },
+      mutators: [create],
+      userId: () => ann,
+      fetch: async () => new Promise<Response>(() => {}),
+    })
+    const annsView = client.shape(ofOwner.with({ ownerId: ann }))
+    const bobsView = client.shape(ofOwner.with({ ownerId: bob }))
+    annsView.subscribe(() => {})
+    bobsView.subscribe(() => {})
+    client.shape(ofOwner.with({ ownerId: ann })).subscribe(() => {})
+    assert.deepEqual(urls, [`/api/data/shape/todos.ofOwner?args=${encodeURIComponent(JSON.stringify({ ownerId: ann }))}`, `/api/data/shape/todos.ofOwner?args=${encodeURIComponent(JSON.stringify({ ownerId: bob }))}`])
+    sinks[1]!.changes([{ type: 'insert', row: row(crypto.randomUUID(), 'Bob’s', false, bob) }], [])
+    await tick()
+    assert.deepEqual([annsView.rows().length, bobsView.rows().length], [0, 1])
+    // Ann's pending todo shows where the rule (with its params) says it belongs.
+    await client.mutate(create, { id: crypto.randomUUID(), title: 'Mine' }).applied
+    assert.deepEqual([annsView.rows().length, bobsView.rows().length], [1, 1])
+    assert.throws(() => client.shape(ofOwner as never), /takes params: sync todos.ofOwner.with/)
+    client.close()
+  })
+})

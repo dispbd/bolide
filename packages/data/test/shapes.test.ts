@@ -1,4 +1,5 @@
 import { describe, test } from 'node:test'
+import { z } from 'zod'
 import assert from 'node:assert/strict'
 import { createApp, createLogger, defineModule, defineService } from '@bolide/core'
 import { defineShape, defineTable, query, t, type ShapeRow } from '../src/index.ts'
@@ -114,6 +115,43 @@ describe('shapes', () => {
       { table: 'users', columns: ['id', 'email'], where: { sql: '', params: [] } },
     ])
     await app.close()
+  })
+
+  test('a shape with params checks them and gives them to the rule', async () => {
+    const seen: string[][] = []
+    const sync = { fetchShape: async (r: { where: { params: string[] } }) => (seen.push(r.where.params), Response.json([])) }
+    const byTitle = defineShape('todos.titled', todos, {
+      params: z.object({ title: z.string().min(1), done: z.boolean().default(false) }),
+      where: ({ userId, params }) => (userId ? { ownerId: userId, title: params.title, done: params.done } : false),
+    })
+    const sql: SqlClient = { unsafe: async () => [], begin: (fn) => fn(sql) }
+    const CurrentUser = defineService({ name: 'CurrentUser', scope: 'request', factory: () => 'u1' })
+    const app = await createApp({
+      modules: [
+        defineModule({ name: 'auth', global: true, providers: [CurrentUser], exports: [CurrentUser] }),
+        dataModule({ sql, tables: [todos], mutators: [], shapes: [byTitle, mine], sync: sync as never, userId: CurrentUser }),
+      ],
+      logger: createLogger({ write: () => {} }),
+    })
+    const get = (path: string) => app.fetch(new Request(`http://x/api/data/shape/${path}`))
+    const args = (v: unknown) => encodeURIComponent(JSON.stringify(v))
+    assert.equal((await get(`todos.titled?offset=-1&args=${args({ title: 'milk' })}`)).status, 200)
+    const bad = await get(`todos.titled?offset=-1&args=${args({ title: '' })}`)
+    assert.equal(bad.status, 400)
+    assert.equal(((await bad.json()) as { error: string }).error, 'invalid_params')
+    assert.equal((await get('todos.titled?offset=-1')).status, 400, 'params are required')
+    assert.equal((await get('todos.titled?offset=-1&args=%7Bnope')).status, 400)
+    assert.equal((await get(`todos.mine?offset=-1&args=${args({})}`)).status, 400, 'a shape without params takes none')
+    assert.deepEqual(seen, [['u1', 'milk', 'false']])
+    await app.close()
+
+    // with(): the same params give the same shape, and the rule sees them in the browser too.
+    const a = byTitle.with({ title: 'milk' })
+    assert.equal(byTitle.with({ title: 'milk' }), a)
+    assert.notEqual(byTitle.with({ title: 'eggs' }), a)
+    assert.deepEqual(a.where({ userId: 'u1' }), { ownerId: 'u1', title: 'milk', done: false })
+    assert.deepEqual([a.args, a.of], [{ title: 'milk' }, byTitle])
+    assert.throws(() => byTitle.with({ title: '' }), /bad params/)
   })
 
   test('mistakes fail at boot', () => {

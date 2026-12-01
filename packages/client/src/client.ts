@@ -6,6 +6,7 @@ import {
   isQuery,
   MutatorError,
   normalizeRow,
+  stableJson,
   withDefaults,
   type AnyMutator,
   type AnyShape,
@@ -158,7 +159,9 @@ export function createClient(options: ClientOptions) {
     mutators.set(m.name, m)
   }
 
+  /** By shape name, plus its params for a shape made by `with(params)`. */
   const shapes = new Map<string, ShapeState>()
+  const definitions = new Map<string, unknown>()
   const pending: PendingMutation[] = []
   /** Table name → rows as the UI sees them: synced rows of every active shape, then pending writes. */
   let view = new Map<string, Rows>()
@@ -364,13 +367,16 @@ export function createClient(options: ClientOptions) {
   // ---- shapes ----
 
   function shape<S extends AnyShape>(sh: S): ShapeView<ShapeRow<S>> {
-    let s = shapes.get(sh.name)
-    if (s && s.shape !== sh) throw new TypeError(`two shapes are named "${sh.name}".`)
+    if (sh.params) throw new TypeError(`shape "${sh.name}" takes params: sync ${sh.name}.with({ ... }) instead.`)
+    const def = sh.of ?? sh
+    if ((definitions.get(sh.name) ?? def) !== def) throw new TypeError(`two shapes are named "${sh.name}".`)
+    definitions.set(sh.name, def)
+    let s = shapes.get(shapeId(sh))
     if (!s) {
       let markReady = () => {}
       const ready = new Promise<void>((r) => (markReady = r))
       s = { shape: sh, rows: new Map(), status: 'loading', listeners: new Set(), view: [], ready, markReady }
-      shapes.set(sh.name, s)
+      shapes.set(shapeId(sh), s)
     }
     const state = s
     return {
@@ -408,7 +414,7 @@ export function createClient(options: ClientOptions) {
     }
     const open = (resume?: SyncPosition) =>
       options.transport.subscribe(
-        { url: `${base}/shape/${encodeURIComponent(sh.name)}`, shape: sh, headers, ...(resume ? { resume } : {}) },
+        { url: `${base}/shape/${encodeURIComponent(sh.name)}${sh.args === undefined ? '' : `?args=${encodeURIComponent(stableJson(sh.args))}`}`, shape: sh, headers, ...(resume ? { resume } : {}) },
         {
           changes: (changes, txids) => {
             setStatus({ online: true })
@@ -434,7 +440,7 @@ export function createClient(options: ClientOptions) {
             state.rows.clear()
             clearTimeout(state.saveTimer)
             state.saveTimer = undefined
-            write((st) => st.delete(shapeKey(sh.name)), 'delete')
+            write((st) => st.delete(shapeKey(shapeId(sh))), 'delete')
             void rebuild()
           },
           error: () => {
@@ -454,7 +460,7 @@ export function createClient(options: ClientOptions) {
     void (async () => {
       let resume: SyncPosition | undefined
       try {
-        const saved = (await storage.get(shapeKey(sh.name))) as SavedShape | undefined
+        const saved = (await storage.get(shapeKey(shapeId(sh)))) as SavedShape | undefined
         const columns = sh.columns as string[]
         if (saved && !state.stop && saved.columns.join() === columns.join()) {
           for (const row of saved.rows) state.rows.set(keyOf(sh.table, row), row)
@@ -490,7 +496,7 @@ export function createClient(options: ClientOptions) {
     clearTimeout(state.saveTimer)
     state.saveTimer = undefined
     const saved: SavedShape = { columns: [...(state.shape.columns as string[])], rows: [...state.rows.values()], position: state.position }
-    write((st) => st.set(shapeKey(state.shape.name), saved))
+    write((st) => st.set(shapeKey(shapeId(state.shape)), saved))
   }
 
   // ---- mutations ----
@@ -737,6 +743,8 @@ function sameRows(a: readonly Record<string, unknown>[], b: readonly Record<stri
   return true
 }
 
+
+const shapeId = (sh: AnyShape) => (sh.args === undefined ? sh.name : `${sh.name}?${stableJson(sh.args)}`)
 
 /**
  * Does `snapshot` show transaction `txid`? Txids from the server are 32-bit (`xid`) while snapshots are 64-bit

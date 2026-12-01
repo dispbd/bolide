@@ -1,7 +1,7 @@
 // Compile-time checks for @bolide/data, run by `npm run typecheck`.
 import { z } from 'zod'
 import { defineService } from '@bolide/core'
-import { defineMutator, defineShape, defineTable, query, t, type Insert, type Patch, type Row, type ShapeRow, type Where } from '../src/index.ts'
+import { defineMutator, defineShape, defineTable, query, t, type AnyShape, type Insert, type Patch, type Row, type ShapeRow, type Where } from '../src/index.ts'
 import { onServer } from '../src/server/index.ts'
 
 const todos = defineTable('todos', {
@@ -66,4 +66,20 @@ defineMutator({
     // @ts-expect-error priority is a number
     await tx.find(todos, { priority: 'high' })
   },
+})
+
+// Shape params are typed from the schema, in the rule and in with().
+const ofPriority = defineShape('todos.ofPriority', todos, {
+  params: z.object({ priority: z.number() }),
+  where: ({ params }) => ({ priority: params.priority }),
+})
+export const bound: AnyShape = ofPriority.with({ priority: 2 })
+// @ts-expect-error priority is a number
+ofPriority.with({ priority: 'high' })
+// @ts-expect-error a shape with params syncs only through with()
+export const unbound: AnyShape = ofPriority
+defineShape('todos.badParams', todos, {
+  params: z.object({ priority: z.number() }),
+  // @ts-expect-error params.priority is a number, title a string
+  where: ({ params }) => ({ title: params.priority }),
 })

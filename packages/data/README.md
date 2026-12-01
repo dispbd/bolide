@@ -137,6 +137,22 @@ export const sharedTodos = defineShape('todos.shared', todos, {
 
 The server runs it as a subquery. When a `members` row that matches `{ userId }` is added, changed or deleted, the shape's clients load it again, so todos appear and vanish as the user joins and leaves lists; changes to other users' memberships cost them nothing. Queries can nest three deep, and the column types must match (TypeScript checks it). `replicationSync()` and `postgresSync()` follow such rules; `dataModule` refuses them at boot with `electric()`, which wouldn't notice the other table change. In the browser, a pending change to a row with such a rule is shown, and the server's answer decides.
 
+### Params
+
+A shape can take params, such as the board whose cards to sync, so the browser loads one board at a time instead of every board the user can see:
+
+```ts
+export const boardCards = defineShape('cards.ofBoard', cards, {
+  params: v.object({ boardId: v.string() }),
+  where: ({ userId, params }) => (userId ? { boardId: params.boardId, ...memberOf(userId) } : false),
+})
+
+// In the browser:
+useShape(boardCards.with({ boardId }))
+```
+
+`params` is any Standard Schema. `with(params)` gives the shape to sync, and the same params give the same object, so it can go straight into a hook. The browser sends the params as JSON (`?args=`); the server checks them with the schema (a 400 `invalid_params` when they don't fit) and passes the result to `where`, which still decides what the user may read: params only narrow it. Each params value is its own stream and its own entry in client storage.
+
 On the server, add the shapes and a sync source to `dataModule`:
 
 ```ts

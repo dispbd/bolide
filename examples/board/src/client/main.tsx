@@ -1,5 +1,4 @@
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { indexedDbStorage } from '@bolide/client/idb'
 import { BolideProvider } from '@bolide/react'
 import { StrictMode } from 'react'
@@ -31,7 +30,7 @@ if (!me) {
 } else {
   const user = me
   const client = createClient({
-    transport: electricTransport(),
+    transport: bolideTransport(),
     mutators,
     userId: () => user.id,
     // Rows and unsent changes are kept per user in IndexedDB: a reload shows the board at once, offline too.

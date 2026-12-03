@@ -1,5 +1,4 @@
-import { createClient, type Client, type ClientOptions } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, type Client, type ClientOptions, createClient } from '@bolide/client'
 import type { TestClient } from './client.ts'
 
 export type TestBrowserOptions = Omit<ClientOptions, 'transport' | 'fetch'> & {
@@ -26,7 +25,7 @@ export function testBrowser(client: TestClient, options: TestBrowserOptions): Cl
   return createClient({
     confirmTimeout: 5000,
     ...options,
-    transport: electricTransport({ origin: client.origin, fetch }),
+    transport: bolideTransport({ origin: client.origin, fetch }),
     fetch,
   })
 }

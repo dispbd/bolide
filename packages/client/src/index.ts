@@ -2,3 +2,4 @@ export { createClient, MutationRejected, type Client, type ClientOptions, type C
 export type { SyncChange, SyncPosition, SyncSink, SyncSnapshot, SyncTransport } from './transport.ts'
 export { memoryStorage, type ClientStorage } from './storage.ts'
 export { matches } from './where.ts'
+export { bolideTransport, type BolideTransportOptions } from './live.ts'

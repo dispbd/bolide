@@ -4,14 +4,13 @@ Vue 3 composables for [`@bolide/client`](../client/README.md): live rows from sh
 
 ```ts
 // main.ts
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { bolide } from '@bolide/vue'
 import { createApp } from 'vue'
 import { create, toggle } from './shared/schema'
 import App from './App.vue'
 
-createApp(App).use(bolide(createClient({ transport: electricTransport(), mutators: [create, toggle] }))).mount('#app')
+createApp(App).use(bolide(createClient({ transport: bolideTransport(), mutators: [create, toggle] }))).mount('#app')
 ```
 
 ```vue

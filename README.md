@@ -12,7 +12,7 @@ An experimental Node.js/TypeScript framework that combines:
 npx @bolide/cli create my-app --template react   # or vue, svelte, solid; without --template, an API
 ```
 
-The [guide](docs/guide/README.md) walks through it: modules and services, routes, the batteries, live data, offline mode and deployment.
+The [guide](docs/guide/README.md) walks through it: modules and services, routes, the batteries, live data, offline mode and deployment. [examples/board](examples/board) is a complete app built with it: a team kanban board with accounts, invites by mail, files and live updates.
 
 ## Branches
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import { after, before, describe, test } from 'node:test'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import postgres from 'postgres'
@@ -36,6 +37,21 @@ describe('board in a browser', { skip: !url && 'set DATABASE_URL to run against 
     browser = await chromium.launch()
   })
 
+  // On a failure, each open page's screenshot and the server's log go to e2e/results (CI keeps them).
+  const pages = new Map<string, Page>()
+  const it = (name: string, fn: () => Promise<void>) =>
+    test(name, async () => {
+      try {
+        await fn()
+      } catch (e) {
+        const dir = fileURLToPath(new URL('results/', import.meta.url))
+        await mkdir(dir, { recursive: true })
+        const slug = name.replace(/\W+/g, '-').slice(0, 40)
+        for (const [who, page] of pages) await page.screenshot({ path: `${dir}${slug}-${who}.png`, fullPage: true }).catch(() => {})
+        await writeFile(`${dir}server.log`, log)
+        throw e
+      }
+    })
   after(async () => {
     await browser?.close()
     if (server && server.exitCode === null) {
@@ -50,6 +66,7 @@ describe('board in a browser', { skip: !url && 'set DATABASE_URL to run against 
     const context = await browser.newContext({ baseURL: origin })
     const page = await context.newPage()
     page.on('pageerror', (e) => console.error(`${name}'s page:`, e))
+    pages.set(name, page)
     await page.goto(path)
     return { context, page }
   }
@@ -68,7 +85,7 @@ describe('board in a browser', { skip: !url && 'set DATABASE_URL to run against 
   let ann: { context: BrowserContext; page: Page }
   let bob: { context: BrowserContext; page: Page }
 
-  test('a new account makes a board, adds a card and drags it to another lane', async () => {
+  it('a new account makes a board, adds a card and drags it to another lane', async () => {
     ann = await person('Ann')
     await signUp(ann.page, 'Ann', 'ann@example.com')
     await ann.page.getByLabel('New board').fill('Launch')
@@ -88,7 +105,7 @@ describe('board in a browser', { skip: !url && 'set DATABASE_URL to run against 
     await expectTexts(cardsIn(ann.page, 'Doing'), ['Write the post'])
   })
 
-  test('an invite by mail brings someone else onto the board', async () => {
+  it('an invite by mail brings someone else onto the board', async () => {
     await ann.page.getByRole('button', { name: 'Members' }).click()
     await ann.page.getByLabel('Invite by email').fill('bob@example.com')
     await ann.page.getByRole('button', { name: 'Send an invite' }).click()
@@ -103,7 +120,7 @@ describe('board in a browser', { skip: !url && 'set DATABASE_URL to run against 
     await expectTexts(cardsIn(bob.page, 'Doing'), ['Write the post'])
   })
 
-  test("one person's change shows for the other at once", async () => {
+  it("one person's change shows for the other at once", async () => {
     await bob.page.getByLabel('New card in Done').fill('Book the room')
     await bob.page.getByLabel('New card in Done').press('Enter')
     await expectTexts(cardsIn(ann.page, 'Done'), ['Book the room'])
@@ -112,7 +129,7 @@ describe('board in a browser', { skip: !url && 'set DATABASE_URL to run against 
     await expectTexts(cardsIn(bob.page, 'Done'), ['Pick a date', 'Book the room'])
   })
 
-  test('changes made offline go out when the connection is back', async () => {
+  it('changes made offline go out when the connection is back', async () => {
     await bob.context.setOffline(true)
     await bob.page.getByText(/^Offline/).waitFor()
     await bob.page.getByLabel('New card in To do').fill('Written on a train')
@@ -139,9 +156,10 @@ async function expectTexts(locator: ReturnType<Page['locator']>, texts: string[]
   )
 }
 
+/** Polls `check`; a page that reloads (signing in does) throws meanwhile, which counts as not yet. */
 async function until(check: () => boolean | Promise<boolean>, ms: number, why: () => string) {
   const end = Date.now() + ms
-  while (!(await check())) {
+  while (!(await Promise.resolve().then(check).catch(() => false))) {
     if (Date.now() > end) throw new Error(why())
     await new Promise((r) => setTimeout(r, 100))
   }

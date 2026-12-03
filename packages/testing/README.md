@@ -34,7 +34,7 @@ const app = await buildApp({ sql: db.sql })
 
 ## `testBrowser(client, { mutators, userId, ... })`
 
-A `@bolide/client` data client whose mutations and shape streams go through a `testClient`, so they carry its cookies: a browser tab of that user. Takes the options of `createClient` except the transport and `fetch`; `confirmTimeout` defaults to 5 s. Close it at the end of the test. Needs `@bolide/client` and `@electric-sql/client`, which an app with live data already has.
+A `@bolide/client` data client whose mutations and shape streams go through a `testClient`, so they carry its cookies: a browser tab of that user. Takes the options of `createClient` except the transport and `fetch`; `confirmTimeout` defaults to 5 s. Close it at the end of the test. Needs `@bolide/client`, which an app with live data already has.
 
 ```ts
 const tab = testBrowser(ann, { mutators, userId: () => annId })

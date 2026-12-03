@@ -5,13 +5,12 @@
 Give the client a `storage` and the app keeps working through a lost connection and a reload: the rows the user saw are still there, changes made offline show at once, and they are sent, in order, when the server is back.
 
 ```ts
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { indexedDbStorage } from '@bolide/client/idb'
 
 export function startClient(userId: string | undefined) {
   const client = createClient({
-    transport: electricTransport(),
+    transport: bolideTransport(),
     mutators,
     userId: () => userId,
     storage: indexedDbStorage(),

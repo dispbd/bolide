@@ -179,6 +179,8 @@ dataModule({ sql, tables, mutators, shapes: [myTodos, directory], sync: electric
 
 `GET /api/data/shape/todos.mine` proxies the [Electric](https://electric-sql.com) shape protocol. Only Electric's own protocol params (`offset`, `handle`, `live`, `cursor`...) pass through from the browser. Cache headers become `private` with `Vary: cookie, authorization`, because the rows depend on who asks. For Electric Cloud, pass `sourceId` and `secret`; they stay on the server. Tables outside `public` need `schema: 'app'`, since Electric doesn't follow the app's `search_path`.
 
+`POST /api/data/live` takes `{ shapes: [{ name, query }] }`, where each `query` is what `GET shape/:name` would get (`live=true`, its handle and offset), and answers as soon as one of them has a change, with each shape's answer in order. `bolideTransport()` in `@bolide/client` uses it, so a page holds one long-poll however many shapes it syncs.
+
 ### Without Electric: logical replication
 
 Which source to use, with measurements: [ADR 0002](../../docs/adr/0002-sync-sources.md).
@@ -201,7 +203,7 @@ dataModule({ sql, tables, mutators, shapes, sync: replicationSync(sql, { url: pr
 
 ### Without Electric: development and tests
 
-Electric is a separate service, and both it and `replicationSync` need `wal_level=logical`. For development and tests, `postgresSync(sql)` serves the same shape protocol from Postgres alone, so the browser keeps using `electricTransport()`:
+Electric is a separate service, and both it and `replicationSync` need `wal_level=logical`. For development and tests, `postgresSync(sql)` serves the same shape protocol from Postgres alone, so the browser keeps using the same transport:
 
 ```ts
 import { dataModule, electric, postgresSync } from '@bolide/data/server'

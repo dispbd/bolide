@@ -102,8 +102,8 @@ if (transport.sent.length !== 1) process.exit(1)
 const { defineTable, t } = await import('@bolide/data')
 const { schemaSql } = await import('@bolide/data/server')
 if (!schemaSql([defineTable('notes', { id: t.uuid().primaryKey() })]).includes('create table \"notes\"')) process.exit(1)
-const { createClient } = await import('@bolide/client')
-if (typeof createClient({ transport: { subscribe: () => () => {} }, mutators: [] }).mutate !== 'function') process.exit(1)
+const { bolideTransport, createClient } = await import('@bolide/client')
+if (typeof createClient({ transport: bolideTransport(), mutators: [] }).mutate !== 'function') process.exit(1)
 const { useShape } = await import('@bolide/react')
 if (typeof useShape !== 'function') process.exit(1)
 const vue = await import('@bolide/vue')
@@ -124,6 +124,8 @@ const signedIn = await createApp({ modules: [authModule()], use: [Sessions], log
 const tc = testClient(signedIn)
 tc.setCookie(await signedIn.get(UserSessions).issue('ann'))
 if (!tc.cookies.get('sid') || (await waitFor(() => 1)) !== 1) process.exit(1)
+const { testBrowser } = await import('@bolide/testing/data')
+testBrowser(tc, { mutators: [] }).close()
 "
 npm test --silent
 

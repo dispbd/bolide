@@ -1,51 +1,42 @@
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
+import { Cache } from '@bolide/cache'
 import { migrate, readMigrations } from '@bolide/data/server'
 import { memoryTransport } from '@bolide/mail'
 import { memoryQueue, Queue } from '@bolide/queue'
 import { memoryStorage } from '@bolide/storage'
-import postgres from 'postgres'
+import { testClient } from '@bolide/testing'
+import { testDatabase, type TestDatabase } from '@bolide/testing/postgres'
 import { buildApp } from '../src/app.ts'
 
 // Needs Postgres: DATABASE_URL=postgres://... npm test. Each run uses its own schema and drops it after.
 const url = process.env.DATABASE_URL
 
 describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' }, () => {
-  const schema = `board_test_${process.pid}`
-  const admin = postgres(url!, { onnotice: () => {} })
-  const sql = postgres(url!, { onnotice: () => {}, connection: { search_path: schema } })
   const mail = memoryTransport()
   const storage = memoryStorage()
   const queue = memoryQueue()
+  let db: TestDatabase
   let app: Awaited<ReturnType<typeof buildApp>>
+  const sql = ((...args: Parameters<TestDatabase['sql']>) => db.sql(...args)) as TestDatabase['sql']
 
   before(async () => {
-    await admin.unsafe(`create schema ${schema}`)
-    await migrate(sql, await readMigrations(new URL('../migrations', import.meta.url).pathname))
-    app = await buildApp({ sql, mail, storage, queue }, { env: { LOG_LEVEL: 'warn', APP_URL: 'https://board.example' } })
+    db = await testDatabase({ url, prefix: 'board_test' })
+    await migrate(db.sql, await readMigrations(fileURLToPath(new URL('../migrations', import.meta.url))))
+    app = await buildApp({ sql: db.sql, mail, storage, queue }, { env: { LOG_LEVEL: 'warn', APP_URL: 'https://board.example' } })
   })
   after(async () => {
     await app?.close()
-    await sql.end()
-    await admin.unsafe(`drop schema if exists ${schema} cascade`)
-    await admin.end()
+    await db?.close()
   })
 
   /** A browser: keeps the session cookie between requests. */
   function browser() {
-    let cookie = ''
-    const call = async (path: string, init: RequestInit = {}) => {
-      const headers = new Headers(init.headers)
-      if (cookie) headers.set('cookie', cookie)
-      if (typeof init.body === 'string') headers.set('content-type', 'application/json')
-      const res = await app.fetch(new Request(`http://test${path}`, { ...init, headers }))
-      const set = res.headers.get('set-cookie')
-      if (set) cookie = set.split(';')[0]!
-      return res
-    }
-    const post = (path: string, body?: unknown) => call(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
+    const client = testClient(app)
+    const post = (path: string, body?: unknown, init?: RequestInit) => client.post(path, body, init)
     return {
-      call,
+      call: (path: string, init?: RequestInit) => client.fetch(path, init),
       post,
       async signUp(name: string) {
         const res = await post('/api/signup', { name, email: `${name.toLowerCase()}@example.com`, password: 'correct horse' })
@@ -54,7 +45,7 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
       },
       mutate: (name: string, input: unknown) => post('/api/data/mutate', { id: crypto.randomUUID(), name, input }),
       async rows(shape: string) {
-        const res = await call(`/api/data/shape/${shape}?offset=-1`)
+        const res = await client.get(`/api/data/shape/${shape}?offset=-1`)
         assert.equal(res.status, 200, `${shape}: ${res.status}`)
         // The log since the start, with SQL column names: inserts, then updates and deletes. Fold it into the rows as they are now.
         const rows = new Map<string, Record<string, unknown>>()
@@ -189,18 +180,17 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     assert.match(file.headers.get('content-disposition') ?? '', /attachment; filename="logo.svg"/, 'an SVG is never shown inline')
     assert.equal((await gus.call(`/api/attachments/${id}`)).status, 404)
 
-    // Deleting the card removes the row through the database and the file a minute later.
+    // Deleting the card removes the row through the database, and the file through a job stored once it commits.
     assert.equal((await fay.mutate('cards.delete', { id: card })).status, 200)
     assert.deepEqual(await fay.rows('attachments.mine'), [])
-    const job = queue.messages('files.delete').at(-1)!
-    assert.deepEqual(job.payload, { ids: [id] })
-    assert.ok(new Date(job.runAt).getTime() > Date.now() + 30_000, 'after the transaction has surely committed')
-    assert.deepEqual(storage.keys(), [`files/${id}`])
+    assert.deepEqual(queue.messages('files.delete').at(-1)!.payload, { ids: [id] })
+    await app.get(Queue).idle()
+    assert.deepEqual(storage.keys(), [])
   })
 
   test('the morning digest mails each assignee their due cards, in their language', async () => {
     const ru = browser()
-    const res = await ru.call('/api/signup', { method: 'POST', headers: { 'accept-language': 'ru' }, body: JSON.stringify({ name: 'Ива', email: 'iva@example.com', password: 'correct horse' }) })
+    const res = await ru.post('/api/signup', { name: 'Ива', email: 'iva@example.com', password: 'correct horse' }, { headers: { 'accept-language': 'ru' } })
     const ivaId = ((await res.json()) as { id: string }).id
     const board = await newBoard(ru, 'Релиз')
     const today = new Date().toISOString().slice(0, 10)
@@ -222,7 +212,7 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     await app.get(Queue).enqueue(Digest, undefined)
     await app.get(Queue).idle()
     assert.equal(mail.lastTo('gone@example.com'), undefined)
-    // Who was mailed today is recorded in `digests`, so running the digest again doesn't send it twice.
+    // Each mail is keyed by person and day, so running the digest again doesn't send it twice.
     const before = mail.sent.length
     await app.get(Queue).enqueue(Digest, undefined)
     await app.get(Queue).idle()
@@ -257,7 +247,7 @@ describe('server', { skip: !url && 'set DATABASE_URL to run against Postgres' },
     assert.equal((await mem.post(`/api/invites/${token}/accept`)).status, 404)
 
     // Invites are limited per sender, counted per mail: cancelling one doesn't give it back.
-    await sql`insert into limits (key, count, until) values (${`invites:${memId}`}, 19, now() + interval '1 day')`
+    for (let i = 0; i < 19; i++) await app.get(Cache).increment(`ratelimit:invites:${memId}`, { ttl: '1d' })
     const last = await mem.post(`/api/boards/${board.id}/invites`, { email: 'twentieth@example.com' })
     assert.equal(last.status, 201)
     assert.equal((await mem.mutate('invites.cancel', { id: ((await last.json()) as { id: string }).id })).status, 200)

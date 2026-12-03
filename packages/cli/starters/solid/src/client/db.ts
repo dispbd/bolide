@@ -1,5 +1,4 @@
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { indexedDbStorage } from '@bolide/client/idb'
 import { bolide } from '@bolide/solid'
 import { mutators } from '../shared/schema.ts'
@@ -14,7 +13,7 @@ const userId = await fetch('/api/me')
 /** The app's one client, as Solid primitives: `createShape(myTodos)`, `createMutation(toggleTodo)`. */
 export const { createShape, createMutation, createClientStatus } = bolide(
   createClient({
-    transport: electricTransport(),
+    transport: bolideTransport(),
     mutators,
     userId: () => userId,
     // A reload shows the last rows at once, and changes made offline are sent when the server is back.

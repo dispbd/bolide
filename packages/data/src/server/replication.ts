@@ -1,7 +1,7 @@
 import type { SqlClient } from './migrate.ts'
 import { decodePgOutput, formatLsn, parseLsn, type Relation, type TextRow } from './pgoutput.ts'
 import type { SyncSource, WhereSql } from './shapes.ts'
-import { hash, PAGE, project, q, shapeHandle, shapeMessage, upToDate, waiter } from './sync-protocol.ts'
+import { hash, PAGE, project, q, shapeHandle, shapeMessage, snapshotEnd, upToDate, waiter } from './sync-protocol.ts'
 
 export interface ReplicationSyncOptions {
   /** The database URL for the replication connection (the `postgres` package opens it). */
@@ -555,15 +555,15 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
             }
           }
         }
-        const body = [...rows.map((r) => shapeMessage(table, 'insert', project(r.row as Record<string, unknown>, columns))), upToDate]
+        const body = [...rows.map((r) => shapeMessage(table, 'insert', project(r.row as Record<string, unknown>, columns))), snapshotEnd(snapshot), upToDate]
         return json(body, { 'electric-offset': offsetOfSafe(pos), 'electric-schema': '{}', 'electric-up-to-date': '' })
       }
 
-      if (!valid) return refetch()
+      if (!valid) return refetch('handle')
       const offset = parseOffset(offsetParam)
       if (!offset) return json({ message: `bad offset "${offsetParam}"` }, {}, 400)
       // Older than what is kept (or from before a lost slot): start over.
-      if ([log, ...deps.map((d) => d.log)].some((l) => after(l.floor, offset))) return refetch()
+      if ([log, ...deps.map((d) => d.log)].some((l) => after(l.floor, offset))) return refetch('expired')
 
       // Everything up to `top` is read at the same moment, so the offset given back covers exactly what was checked.
       const read = () => ({ top: [head, LAST] as Pos, changes: since(log, offset), depChanges: deps.map((d) => since(d.log, offset)) })
@@ -574,14 +574,14 @@ export function replicationSync(sql: SqlClient, options: ReplicationSyncOptions)
         if (!signal.aborted) ({ top, changes, depChanges } = read())
       }
       woken?.cancel()
-      if (changes.some((c) => c.op === 'truncate')) return refetch()
+      if (changes.some((c) => c.op === 'truncate')) return refetch('truncate')
       // A row that a query(...) of the rule reads changed in a way that matters: the shape's rows may differ now.
       for (const [k, dc] of depChanges.entries()) {
         if (!dc.length) continue
-        if (dc.some((c) => c.op === 'truncate')) return refetch()
+        if (dc.some((c) => c.op === 'truncate')) return refetch('truncate')
         for (let i = 0; i < dc.length; i += PAGE) {
           const evaluated = await evaluate(deps[k]!.log, deps[k]!.where, dc.slice(i, i + PAGE))
-          if (evaluated.some((e) => e.new_in || e.old_in)) return refetch()
+          if (evaluated.some((e) => e.new_in || e.old_in)) return refetch('rule')
         }
       }
 

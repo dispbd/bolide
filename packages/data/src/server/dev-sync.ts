@@ -1,7 +1,7 @@
 import type { AnyTable } from '../table.ts'
 import type { SqlClient } from './migrate.ts'
 import type { SyncSource, WhereSql } from './shapes.ts'
-import { hash, PAGE, project, q, shapeHandle, shapeMessage as message, upToDate, waiter as wait } from './sync-protocol.ts'
+import { hash, PAGE, project, q, shapeHandle, shapeMessage as message, snapshotEnd, upToDate, waiter as wait } from './sync-protocol.ts'
 
 const CHANNEL = 'bolide_changes'
 
@@ -135,20 +135,22 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
       const offsetParam = protocol.get('offset') ?? '-1'
       const live = protocol.get('live') === 'true'
       // A different handle means the shape (or its rule for this user) changed: start over.
-      if (!valid) return refetch()
+      if (!valid) return refetch('handle')
 
       if (offsetParam === '-1') {
         if (Date.now() - lastPrune > 60_000) {
           lastPrune = Date.now()
           await sql.unsafe(`delete from bolide_changes where at < now() - make_interval(secs => $1)`, [keep / 1000])
         }
-        const { rows, last } = await sql.begin(async (tx) => {
+        const { rows, last, snapshot } = await sql.begin(async (tx) => {
           await tx.unsafe('set transaction isolation level repeatable read')
-          const [{ last }] = (await tx.unsafe(`select coalesce(max(id), 0)::text as last from bolide_changes`)) as [{ last: string }]
+          const [{ last, snapshot }] = (await tx.unsafe(
+            `select coalesce(max(id), 0)::text as last, pg_current_snapshot()::text as snapshot from bolide_changes`,
+          )) as [{ last: string; snapshot: string }]
           const rows = await tx.unsafe(`select to_jsonb(t) as row from ${q(table)} t${where.sql ? ` where ${where.sql}` : ''}`, where.params)
-          return { rows, last }
+          return { rows, last, snapshot }
         })
-        const body = [...rows.map((r) => message(table, 'insert', project(r.row as Record<string, unknown>, columns))), upToDate]
+        const body = [...rows.map((r) => message(table, 'insert', project(r.row as Record<string, unknown>, columns))), snapshotEnd(snapshot), upToDate]
         return json(body, { 'electric-offset': `${last}_0`, 'electric-schema': '{}', 'electric-up-to-date': '' })
       }
 
@@ -156,7 +158,7 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
       if (!Number.isSafeInteger(offset) || offset < 0) return json({ message: `bad offset "${offsetParam}"` }, {}, 400)
       const [{ first, seq }] = (await sql.unsafe(`select (select min(id) from bolide_changes)::text as first, (select last_value from bolide_changes_id_seq)::text as seq`)) as [{ first: string | null; seq: string }]
       // Changes after this client's offset were pruned: it must load the shape again.
-      if (offset < Number(seq) - 1 && (first === null ? offset < Number(seq) : offset < Number(first) - 1)) return refetch()
+      if (offset < Number(seq) - 1 && (first === null ? offset < Number(seq) : offset < Number(first) - 1)) return refetch('expired')
 
       // Listen before reading, so a change committed between the read and the wait still wakes this request.
       const woken = live ? waiter([table, ...deps], signal) : undefined
@@ -174,7 +176,7 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
         }
       }
       woken?.cancel()
-      if (stale) return refetch()
+      if (stale) return refetch('rule')
       const messages: unknown[] = []
       for (const c of changes) {
         if (c.new_in) messages.push(message(table, c.old_in ? 'update' : 'insert', project(c.new!, columns), c.txid))

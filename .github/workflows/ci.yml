@@ -56,6 +56,37 @@ jobs:
       - run: npm run build
       - run: npm run test:int:packages
 
+  # examples/board built for production and driven in Chromium: two people, live sync, offline changes.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bolide
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/bolide
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run e2e:board
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-results
+          path: examples/board/e2e/results/
+
   # A starter's Docker image, built and run with its docker-compose.yml (the app and Postgres).
   docker:
     runs-on: ubuntu-latest

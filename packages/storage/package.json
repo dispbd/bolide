@@ -20,7 +20,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json"
+    "build": "node ../../scripts/clean.mjs dist && tsc -p tsconfig.build.json"
   },
   "engines": {
     "node": ">=20.6"

@@ -1,4 +1,5 @@
 export { compile, type Value } from './format.ts'
+export { createI18n, type CatalogOptions } from './catalog.ts'
 export {
   defineI18n,
   type ArgNames,

@@ -3,12 +3,11 @@
 The browser side of the Bolide data layer: a local store kept in sync with [shapes](../data/README.md#shapes), and a queue of [mutations](../data/README.md#mutators) that show in the UI at once and are then confirmed or rolled back by the server.
 
 ```ts
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { create, toggle, myTodos } from './shared/schema'
 
 const client = createClient({
-  transport: electricTransport(),  // streams shapes through the app's /api/data/shape/:name
+  transport: bolideTransport(),  // streams shapes through the app's /api/data/shape/:name
   mutators: [create, toggle],
   userId: () => session.userId,    // for optimistic runs; the server uses its own session
 })
@@ -39,11 +38,13 @@ Mutators with `local: false` skip step 1's local run and change nothing until th
 
 ## Transports
 
-`electricTransport()` (from `@bolide/client/electric`, with `@electric-sql/client` as a peer dependency) speaks Electric's protocol to the app's own shape route, never to Electric directly. On the server, `postgresSync()` from `@bolide/data/server` speaks the same protocol from Postgres alone, for development without Docker. A transport is a small interface (`SyncTransport`), so tests can use their own.
+`bolideTransport()` loads each shape from the app's own `GET {prefix}/shape/:name` route with Electric's protocol, then waits for changes on all of them together in one `POST {prefix}/live` long-poll. A browser gives a site six HTTP/1.1 connections, so one long-poll per shape would leave none for mutations once a page syncs six shapes. It has no dependencies. The browser never talks to Electric directly, so the server's read rules always apply.
 
-In Node (tests, server rendering), Electric's client keeps a 60-second timer after the last stream stops, which delays the process's exit. Run tests with `--test-force-exit`.
+`electricTransport()` (from `@bolide/client/electric`, with `@electric-sql/client` as a peer dependency) runs one Electric `ShapeStream` per shape instead. Use it only behind HTTP/2, where requests share a connection. In Node, Electric's client keeps a 60-second timer after the last stream stops, which delays the process's exit; run tests with `--test-force-exit`.
 
-The store is our own rather than TanStack DB's: it is smaller (client, data layer and Electric client are about 23 KB minified and gzipped) and lets pending mutations be replayed by running the mutators again, not by patching rows.
+On the server, `postgresSync()` and `replicationSync()` from `@bolide/data/server` serve the protocol from Postgres, and `electric()` from an Electric service. A transport is a small interface (`SyncTransport`), so tests can use their own.
+
+The store is our own rather than TanStack DB's: it is smaller (the client and the data layer are about 23 KB minified and gzipped with Electric's client, less with `bolideTransport`) and lets pending mutations be replayed by running the mutators again, not by patching rows.
 
 `client.close()` stops the streams and the sending. Mutations not yet confirmed reject with code `closed`; with a `storage`, they stay saved and the next session sends them.
 
@@ -54,7 +55,7 @@ Give the client a `storage` and it works through a lost connection and a reload:
 ```ts
 import { indexedDbStorage } from '@bolide/client/idb'
 
-const client = createClient({ transport: electricTransport(), mutators, storage: indexedDbStorage() })
+const client = createClient({ transport: bolideTransport(), mutators, storage: indexedDbStorage() })
 client.subscribeStatus(() => render(client.status()))  // { online: false, pending: 3 }
 ```
 

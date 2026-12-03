@@ -1,5 +1,5 @@
 export { parseCron, type Cron } from './cron.ts'
-export { QueueDriver, type NewMessage, type QueueMessage } from './driver.ts'
+export { QueueDriver, type NewMessage, type QueueMessage, type TransactionSql } from './driver.ts'
 export { defineJob, type AnyJob, type Job, type JobContext, type JobInput, type JobOptions } from './job.ts'
 export { memoryQueue, type MemoryQueue, type MessageStatus, type StoredMessage } from './memory.ts'
 export { postgresQueue, type SqlClient } from './postgres.ts'

@@ -71,6 +71,7 @@ export function defineTable<const N extends string, const C extends Columns>(nam
     if (sqlNames.has(sqlName)) fail(`two columns map to "${sqlName}".`)
     sqlNames.add(sqlName)
     defs[key] = { ...column.def, sqlName }
+    if (column.def.onDelete === 'set null' && !column.def.nullable) fail(`column "${key}" has onDelete: 'set null' but isn't nullable. Add .nullable().`)
   }
   const keys = Object.keys(defs)
   const pks = keys.filter((k) => defs[k]!.primaryKey)

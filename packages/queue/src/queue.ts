@@ -16,7 +16,7 @@ import {
   Tracer,
 } from '@bolide/core'
 import { parseCron, type Cron } from './cron.ts'
-import { QueueDriver, type QueueMessage } from './driver.ts'
+import { QueueDriver, type QueueMessage, type TransactionSql } from './driver.ts'
 import type { AnyJob, JobInput } from './job.ts'
 
 export interface EnqueueOptions {
@@ -26,6 +26,12 @@ export interface EnqueueOptions {
   runAt?: Date
   /** Idempotency key: enqueueing the same key again does nothing (and returns undefined). */
   key?: string
+  /**
+   * The transaction of the change that asks for the job (a server mutator's `transaction`). The job exists only
+   * if it commits: `postgresQueue` stores it in that transaction; other drivers store it after the commit, and
+   * `enqueue` then returns undefined.
+   */
+  tx?: { afterCommit(fn: () => unknown): void; readonly sql?: TransactionSql }
 }
 
 export type EnqueueArgs<J> = undefined extends JobInput<J>
@@ -186,8 +192,23 @@ class QueueRuntime implements Queue {
     }
     const delay = options.delay === undefined ? 0 : toMs(options.delay, 'enqueue delay')
     const runAt = options.runAt ?? new Date(Date.now() + delay)
-    const id = await this.driver.push({ job: job.name, payload: JSON.stringify(payload ?? null), runAt, maxAttempts: job.retries + 1, key: options.key })
-    if (delay === 0 && runAt.getTime() <= Date.now()) void this.pump()
+    const message = { job: job.name, payload: JSON.stringify(payload ?? null), runAt, maxAttempts: job.retries + 1, key: options.key }
+    const due = delay === 0 && runAt.getTime() <= Date.now()
+    const { tx } = options
+    if (tx) {
+      if (this.driver.pushIn && tx.sql) {
+        const id = await this.driver.pushIn(tx.sql, message)
+        if (due) tx.afterCommit(() => void this.pump())
+        return id
+      }
+      tx.afterCommit(async () => {
+        await this.driver.push(message)
+        if (due) void this.pump()
+      })
+      return undefined
+    }
+    const id = await this.driver.push(message)
+    if (due) void this.pump()
     return id
   }
 
@@ -358,7 +379,7 @@ class QueueRuntime implements Queue {
         abort.signal.addEventListener('abort', () => reject(abort.signal.reason), { once: true })
       })
       aborted.catch(() => {})
-      const run = (async () => job.handler(payload, this.deps[job.name] as never, { id: msg.id, attempt: msg.attempt, maxAttempts: msg.maxAttempts, signal: abort.signal, log }))()
+      const run = (async () => job.handler(payload, this.deps[job.name] as never, { id: msg.id, attempt: msg.attempt, maxAttempts: msg.maxAttempts, signal: abort.signal, log, enqueue: (j, ...args) => this.enqueue(j, ...args) }))()
       run.catch(() => {})
       track(run)
       await Promise.race([run, aborted])

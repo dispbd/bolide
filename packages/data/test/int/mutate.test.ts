@@ -46,7 +46,28 @@ const broken = defineMutator({
     await tx.update(todos, input.id, { title: 42 as never })
   },
 })
+const finishAll = defineMutator({
+  name: 'todos.finishAll',
+  input: z.object({}),
+  async run({ tx, userId }) {
+    for (const todo of await tx.find(todos, { ownerId: userId!, done: false })) await tx.update(todos, todo.id, { done: true })
+  },
+})
 const Audit = defineService({ name: 'Audit', factory: () => [] as string[] })
+const Effects = defineService({ name: 'Effects', factory: () => [] as string[] })
+const remove = defineMutator({ name: 'todos.remove', input: z.object({ id: z.uuid(), fail: z.boolean() }), run: () => {} })
+const removeOnServer = onServer(remove, {
+  inject: { effects: Effects },
+  async run({ tx, input, transaction }, { effects }) {
+    await tx.delete(todos, input.id)
+    const [{ n }] = (await transaction.sql.unsafe(`select count(*)::int as n from todos where id = $1`, [input.id])) as [{ n: number }]
+    transaction.afterCommit(() => void effects.push(`removed ${input.id}, ${n} left in the transaction`))
+    transaction.afterCommit(() => {
+      throw new Error('a failing effect is logged, the mutation still succeeds')
+    })
+    if (input.fail) throw new MutatorError('forbidden', 'no')
+  },
+})
 const rename = defineMutator({ name: 'todos.rename', input: z.object({ id: z.uuid(), title: z.string() }), run: () => {} })
 const renameOnServer = onServer(rename, {
   inject: { audit: Audit },
@@ -68,8 +89,8 @@ describe('mutations on Postgres', () => {
     await sql.unsafe(schemaSql([todos]))
     app = await createApp({
       modules: [
-        defineModule({ name: 'app', global: true, providers: [CurrentUser, Audit], exports: [CurrentUser, Audit] }),
-        dataModule({ sql, tables: [todos], mutators: [create, toggle, broken, renameOnServer], userId: CurrentUser }),
+        defineModule({ name: 'app', global: true, providers: [CurrentUser, Audit, Effects], exports: [CurrentUser, Audit, Effects] }),
+        dataModule({ sql, tables: [todos], mutators: [create, toggle, broken, renameOnServer, finishAll, removeOnServer], userId: CurrentUser }),
       ],
       logger: createLogger({ write: () => {} }),
     })
@@ -124,6 +145,43 @@ describe('mutations on Postgres', () => {
     const res = await send('todos.broken', { id: half })
     assert.deepEqual([res.status, res.body.message], [400, 'todos.title: expected a string'])
     assert.equal(await row(half), undefined, 'the insert before the failure was rolled back')
+  })
+
+  test('find reads the rows that match, typed like get', async () => {
+    current = bob
+    const ids = [crypto.randomUUID(), crypto.randomUUID()]
+    for (const id of ids) await send('todos.create', { id, title: 'b' })
+    await send('todos.toggle', { id: ids[0] })
+    assert.equal((await send('todos.finishAll', {})).status, 200)
+    assert.deepEqual(await sql.unsafe(`select done from todos where owner_id = $1`, [bob]).then((r) => r.map((x) => x.done)), [true, true])
+    current = ann
+    let found: unknown[] = []
+    const peek = defineMutator({ name: 'todos.peek', input: z.object({}), run: async ({ tx }) => void (found = await tx.find(todos, { ownerId: bob, dueAt: { lt: '2026-11-13T00:00:00Z' } })) })
+    const other = await createApp({
+      modules: [dataModule({ sql, tables: [todos], mutators: [peek] })],
+      logger: createLogger({ write: () => {} }),
+    })
+    try {
+      const res = await other.fetch(new Request('http://x/api/data/mutate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: crypto.randomUUID(), name: 'todos.peek', input: {} }) }))
+      assert.equal(res.status, 200)
+    } finally {
+      await other.close()
+    }
+    assert.equal(found.length, 2)
+    const first = found[0] as { ownerId: string; meta: unknown; dueAt: unknown }
+    assert.deepEqual([first.ownerId, first.meta, typeof first.dueAt], [bob, { tags: ['new'] }, 'string'])
+  })
+
+  test('afterCommit runs once the mutation commits, never when it is rejected', async () => {
+    const a = crypto.randomUUID()
+    const b = crypto.randomUUID()
+    await send('todos.create', { id: a, title: 'a' })
+    await send('todos.create', { id: b, title: 'b' })
+    assert.equal((await send('todos.remove', { id: a, fail: true })).status, 403)
+    assert.ok(await row(a), 'rolled back')
+    assert.equal((await send('todos.remove', { id: b, fail: false })).status, 200)
+    assert.equal(await row(b), undefined)
+    assert.deepEqual(app.get(Effects), [`removed ${b}, 0 left in the transaction`])
   })
 
   test('onServer bodies get injected services', async () => {

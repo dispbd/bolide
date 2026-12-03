@@ -23,8 +23,8 @@ export const boards = defineTable('boards', {
 /** Who may see and change a board. The key is `boardId:userId`, so a membership is one lookup. */
 export const members = defineTable('members', {
   id: t.text().primaryKey(),
-  boardId: t.uuid().references(() => boards),
-  userId: t.uuid().references(() => users),
+  boardId: t.uuid().references(() => boards, { onDelete: 'cascade' }),
+  userId: t.uuid().references(() => users, { onDelete: 'cascade' }),
   role: t.enum(['owner', 'member']).default('member'),
   createdAt: t.timestamp().defaultNow(),
 })
@@ -32,21 +32,21 @@ export const members = defineTable('members', {
 /** A board's columns ("To do", "Doing"...), ordered by `position`. */
 export const lanes = defineTable('lanes', {
   id: t.uuid().primaryKey(),
-  boardId: t.uuid().references(() => boards),
+  boardId: t.uuid().references(() => boards, { onDelete: 'cascade' }),
   name: t.text(),
   position: t.real(),
 })
 
 export const cards = defineTable('cards', {
   id: t.uuid().primaryKey(),
-  boardId: t.uuid().references(() => boards),
-  laneId: t.uuid().references(() => lanes),
+  boardId: t.uuid().references(() => boards, { onDelete: 'cascade' }),
+  laneId: t.uuid().references(() => lanes, { onDelete: 'cascade' }),
   title: t.text(),
   description: t.text().default(''),
   /** Ordered within a lane. A move takes the midpoint of its new neighbours, so it changes one row. */
   position: t.real(),
   done: t.boolean().default(false),
-  assigneeId: t.uuid().nullable(),
+  assigneeId: t.uuid().nullable().references(() => users, { onDelete: 'set null' }),
   dueDate: t.date().nullable(),
   createdBy: t.uuid(),
   createdAt: t.timestamp().defaultNow(),
@@ -54,8 +54,8 @@ export const cards = defineTable('cards', {
 
 export const comments = defineTable('comments', {
   id: t.uuid().primaryKey(),
-  boardId: t.uuid().references(() => boards),
-  cardId: t.uuid().references(() => cards),
+  boardId: t.uuid().references(() => boards, { onDelete: 'cascade' }),
+  cardId: t.uuid().references(() => cards, { onDelete: 'cascade' }),
   authorId: t.uuid(),
   text: t.text(),
   createdAt: t.timestamp().defaultNow(),
@@ -64,8 +64,8 @@ export const comments = defineTable('comments', {
 /** Files on cards. The row is written by the upload route; the bytes are in @bolide/storage under `files/<id>`. */
 export const attachments = defineTable('attachments', {
   id: t.uuid().primaryKey(),
-  boardId: t.uuid().references(() => boards),
-  cardId: t.uuid().references(() => cards),
+  boardId: t.uuid().references(() => boards, { onDelete: 'cascade' }),
+  cardId: t.uuid().references(() => cards, { onDelete: 'cascade' }),
   name: t.text(),
   type: t.text(),
   size: t.integer(),
@@ -76,7 +76,7 @@ export const attachments = defineTable('attachments', {
 /** Pending invitations. Only a hash of the token is kept, and the browser never gets it. */
 export const invites = defineTable('invites', {
   id: t.uuid().primaryKey(),
-  boardId: t.uuid().references(() => boards),
+  boardId: t.uuid().references(() => boards, { onDelete: 'cascade' }),
   email: t.text(),
   tokenHash: t.text().unique(),
   invitedBy: t.uuid(),
@@ -255,8 +255,9 @@ export const deleteComment = defineMutator({
   },
 })
 
-// Deletes. Their rows go at once in the browser; on the server (src/server/deletes.ts) they also remove what hangs
-// off them (cards, comments, files), which the browser can't list from inside a mutator.
+// Deletes. What hangs off a deleted row (lanes, cards, comments, attachments) goes with it, in the database and,
+// from the same `onDelete` in the tables above, in the browser at once. The server also removes the attachments'
+// files (src/server/deletes.ts).
 
 export const deleteBoard = defineMutator({
   name: 'boards.delete',

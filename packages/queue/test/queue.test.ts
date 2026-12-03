@@ -37,6 +37,43 @@ describe('jobs', () => {
     await app.close()
   })
 
+  test('a job enqueued with a transaction is stored only after the commit, unless the driver joins the transaction', async () => {
+    const driver = memoryQueue()
+    const app = await createApp({ modules: [mail, queueModule({ jobs: [Welcome], driver, imports: [mail] })], logger: quiet })
+    const queue = app.get(Queue)
+    const committed: (() => unknown)[] = []
+    const tx = { afterCommit: (fn: () => unknown) => void committed.push(fn) }
+    assert.equal(await queue.enqueue(Welcome, { email: 'ann@x.io' }, { tx }), undefined)
+    await assert.rejects(queue.enqueue(Welcome, { email: 'nope' }, { tx }), ValidationError, 'checked at once, so the change can fail')
+    assert.equal(driver.messages().length, 0, 'nothing before the commit')
+    for (const fn of committed) await fn()
+    await queue.idle()
+    assert.deepEqual(app.get(Mailbox), ['ann@x.io: hi friend'])
+    await app.close()
+
+    // A driver with pushIn stores it through the transaction's SQL.
+    const pushed: string[] = []
+    const joining = { ...memoryQueue(), pushIn: async (sql: unknown, m: { job: string }) => (pushed.push(`${String(sql)} ${m.job}`), '7') }
+    const app2 = await createApp({ modules: [mail, queueModule({ jobs: [Welcome], driver: joining, imports: [mail], worker: false })], logger: quiet })
+    const sql = { unsafe: async () => [], toString: () => 'tx' }
+    assert.equal(await app2.get(Queue).enqueue(Welcome, { email: 'bob@x.io' }, { tx: { afterCommit: () => {}, sql } }), '7')
+    assert.deepEqual(pushed, ['tx welcome'])
+    await app2.close()
+  })
+
+  test('a job can enqueue other jobs', async () => {
+    const Signup = defineJob({
+      name: 'signup',
+      schema: z.object({ email: z.email() }),
+      handler: async ({ email }, _deps, { enqueue }) => void (await enqueue(Welcome, { email, name: 'new user' })),
+    })
+    const app = await createApp({ modules: [mail, queueModule({ jobs: [Signup, Welcome], driver: memoryQueue(), imports: [mail] })], logger: quiet })
+    await app.get(Queue).enqueue(Signup, { email: 'cy@x.io' })
+    await app.get(Queue).idle()
+    assert.deepEqual(app.get(Mailbox), ['cy@x.io: hi new user'])
+    await app.close()
+  })
+
   test('failures retry with backoff, then the message is dead', async () => {
     let runs = 0
     const Flaky = defineJob({

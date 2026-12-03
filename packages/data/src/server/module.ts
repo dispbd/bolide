@@ -1,7 +1,7 @@
-import { BolideError, defineModule, defineRoute, defineService, defineValue, HttpError, Log, type AnyService, type Deps, type Module, type Resolved, type Service } from '@bolide/core'
+import { BolideError, defineModule, defineRoute, defineService, defineValue, HttpError, Log, type AnyService, type Deps, type Logger, type Module, type Resolved, type Service } from '@bolide/core'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
-import { checkInput, MutatorError, type AnyMutator, type MutatorContext } from '../mutator.ts'
-import type { AnyShape } from '../shape.ts'
+import { checkInput, MutatorError, type AnyMutator, type MutatorContext, type Transaction } from '../mutator.ts'
+import type { AnyShapeDefinition } from '../shape.ts'
 import type { AnyTable } from '../table.ts'
 import type { SqlClient } from './migrate.ts'
 import { postgresTx } from './pg-tx.ts'
@@ -12,7 +12,7 @@ export interface ServerMutator<M extends AnyMutator = AnyMutator, D extends Deps
   readonly kind: 'server-mutator'
   readonly mutator: M
   readonly inject: D
-  run(ctx: MutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>): Promise<void> | void
+  run(ctx: ServerMutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>): Promise<void> | void
 }
 
 /**
@@ -28,10 +28,13 @@ export interface ServerMutator<M extends AnyMutator = AnyMutator, D extends Deps
  */
 export function onServer<M extends AnyMutator, D extends Deps = {}>(
   mutator: M,
-  options: { inject?: D; run: (ctx: MutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>) => Promise<void> | void },
+  options: { inject?: D; run: (ctx: ServerMutatorContext<StandardSchemaV1.InferOutput<M['input']>>, deps: Resolved<D>) => Promise<void> | void },
 ): ServerMutator<M, D> {
   return Object.freeze({ kind: 'server-mutator', mutator, inject: options.inject ?? ({} as D), run: options.run })
 }
+
+/** What an `onServer` body gets: the mutator's context, always with the transaction. */
+export type ServerMutatorContext<I> = MutatorContext<I> & { side: 'server'; transaction: Transaction }
 
 export interface DataModuleOptions {
   /** A postgres.js client (or anything with `unsafe` and `begin`). A token works too, to share the app's client. */
@@ -44,7 +47,7 @@ export interface DataModuleOptions {
    */
   userId?: Service<string | undefined, any>
   /** Shapes the browser may sync. Each is served at `GET {prefix}/shape/{name}` with its read rule applied. */
-  shapes?: readonly AnyShape[]
+  shapes?: readonly AnyShapeDefinition[]
   /** Where shapes come from: `electric({ url })`. Needed when there are shapes. */
   sync?: SyncSource
   /** Where the routes live. Default `/api/data`: `POST /api/data/mutate`. */
@@ -76,6 +79,44 @@ const mutationRequest: StandardSchemaV1<MutationRequest> = {
   },
 }
 
+/** `POST {prefix}/live`: shape requests to wait on together. `query` is a shape request's query string. */
+export interface LiveRequest {
+  shapes: { name: string; query: string }[]
+}
+
+/** One shape's answer in a live response, or null when another shape answered first and this one had nothing. */
+export interface LiveAnswer {
+  status: number
+  /** The Electric protocol headers (`electric-handle`, `electric-offset`, `electric-cursor`...). */
+  headers: Record<string, string>
+  messages?: unknown[]
+  error?: string
+}
+
+const MAX_LIVE = 100
+const liveRequest: StandardSchemaV1<LiveRequest> = {
+  '~standard': {
+    version: 1,
+    vendor: 'bolide',
+    validate: (v) => {
+      const list = (v as { shapes?: unknown } | null)?.shapes
+      if (!Array.isArray(list) || list.length === 0 || list.length > MAX_LIVE) return { issues: [{ message: `expected { shapes: [{ name, query }] } with 1 to ${MAX_LIVE} shapes`, path: ['shapes'] }] }
+      for (const [i, e] of list.entries())
+        if (typeof e?.name !== 'string' || typeof e?.query !== 'string') return { issues: [{ message: 'expected { name, query }', path: ['shapes', i] }] }
+      return { value: { shapes: list.map((e: { name: string; query: string }) => ({ name: e.name, query: e.query })) } }
+    },
+  },
+}
+
+const isUpToDate = (m: unknown) => (m as { headers?: { control?: unknown } } | null)?.headers?.control === 'up-to-date'
+const liveHeaders = (h: Headers) => {
+  const out: Record<string, string> = {}
+  h.forEach((v, k) => {
+    if (k.startsWith('electric-') || k === 'bolide-refetch') out[k] = v
+  })
+  return out
+}
+
 const NoUser = defineService({ name: 'no user', factory: (): string | undefined => undefined })
 
 /**
@@ -95,7 +136,7 @@ export function dataModule(options: DataModuleOptions): Module {
     if (entries.has(mutator.name)) throw new BolideError(`dataModule: two mutators are named "${mutator.name}". Pass either the mutator or its onServer() version, once.`)
     entries.set(mutator.name, m.kind === 'server-mutator' ? { mutator, server: m } : { mutator })
   }
-  const shapes = new Map<string, AnyShape>()
+  const shapes = new Map<string, AnyShapeDefinition>()
   for (const sh of options.shapes ?? []) {
     if (shapes.has(sh.name)) throw new BolideError(`dataModule: two shapes are named "${sh.name}".`)
     if (!tables.has(sh.table)) throw new BolideError(`dataModule: shape "${sh.name}" reads table "${sh.table.name}", which is not in dataModule({ tables }).`)
@@ -104,11 +145,12 @@ export function dataModule(options: DataModuleOptions): Module {
   if (shapes.size && !options.sync) throw new BolideError('dataModule: shapes need a sync source. Pass sync: replicationSync(sql, { url }), postgresSync(sql) or electric({ url }).')
   // Try each rule with and without a user, to learn the other tables it reads before the first request.
   const syncTables = new Set([...shapes.values()].map((sh) => sh.table.name))
+  // A rule with params is learned at its first request instead.
   for (const sh of shapes.values())
-    for (const userId of [undefined, '00000000-0000-4000-8000-000000000000']) {
+    for (const userId of sh.params ? [] : [undefined, '00000000-0000-4000-8000-000000000000']) {
       let deps: { table: string }[] = []
       try {
-        const where = sh.where({ userId })
+        const where = sh.where({ userId, params: undefined })
         if (where !== false) deps = whereSql(sh.table, where).deps ?? []
       } catch {
         continue // the request will report it
@@ -162,6 +204,7 @@ export function dataModule(options: DataModuleOptions): Module {
       if (!entry) throw new HttpError(404, `no mutator "${body.name}"`, undefined, 'unknown_mutator')
       try {
         const input = await checkInput(entry.mutator, body.input)
+        const effects: (() => unknown)[] = []
         const txid = await sql.begin(async (tx) => {
           // A repeat of an applied mutation waits here for the first one to commit, then gets its txid.
           const fresh = await tx.unsafe(`insert into bolide_mutations (id, name) values ($1, $2) on conflict (id) do nothing returning id`, [body.id, body.name])
@@ -170,13 +213,21 @@ export function dataModule(options: DataModuleOptions): Module {
             if (done?.name !== body.name) throw new MutatorError('conflict', `mutation id ${body.id} was already used by "${String(done?.name)}".`)
             return String(done.txid)
           }
-          const ctx = { tx: postgresTx(tx, tables), input, side: 'server' as const, userId }
+          const transaction = { afterCommit: (fn: () => unknown) => void effects.push(fn), sql: tx }
+          const ctx = { tx: postgresTx(tx, tables), input, side: 'server' as const, userId, transaction }
           if (entry.server) await entry.server.run(ctx, deps[body.name] as never)
           else await entry.mutator.run(ctx)
           const [{ txid }] = (await tx.unsafe(`select pg_current_xact_id()::xid::text as txid`)) as [{ txid: string }]
           await tx.unsafe(`update bolide_mutations set txid = $2 where id = $1`, [body.id, txid])
           return txid
         })
+        for (const fn of effects) {
+          try {
+            await fn()
+          } catch (e) {
+            log.error('afterCommit failed', { mutator: body.name, err: e })
+          }
+        }
         return { txid }
       } catch (e) {
         if (e instanceof MutatorError) {
@@ -189,32 +240,87 @@ export function dataModule(options: DataModuleOptions): Module {
   })
 
   const warned = new Set<string>()
+  /** Answers one shape request: the shape's rule for this user, then the sync source. Errors are HttpErrors. */
+  async function serveShape(name: string, query: URLSearchParams, signal: AbortSignal, userId: string | undefined, log: Logger, sync: SyncSource) {
+    const sh = shapes.get(name)
+    if (!sh) throw new HttpError(404, `no shape "${name}"`, undefined, 'unknown_shape')
+    const args = query.get('args')
+    let shapeParams: unknown
+    if (sh.params) {
+      let value: unknown
+      try {
+        value = JSON.parse(args ?? 'null')
+      } catch {
+        throw new HttpError(400, `shape "${sh.name}": args must be JSON`, undefined, 'invalid_params')
+      }
+      const checked = await sh.params['~standard'].validate(value)
+      if (checked.issues) throw new HttpError(400, `shape "${sh.name}": ${checked.issues.map((i) => i.message).join('; ')}`, undefined, 'invalid_params')
+      shapeParams = checked.value
+    } else if (args !== null) throw new HttpError(400, `shape "${sh.name}" takes no params`, undefined, 'invalid_params')
+    let where = sh.where({ userId, params: shapeParams })
+    // `{ ownerId: userId }` with no user: refuse like `false` (a 500 would make the browser retry), and tell the developer once.
+    const missing = where === false ? undefined : Object.keys(where).find((k) => (where as Record<string, unknown>)[k] === undefined)
+    if (missing !== undefined) {
+      if (!warned.has(sh.name)) log.warn(`shape "${sh.name}": its rule gave ${missing}: undefined, so the request was refused. Return false for no rows.`)
+      warned.add(sh.name)
+      where = false
+    }
+    if (where === false) throw new HttpError(userId === undefined ? 401 : 403, `shape "${sh.name}" is not readable here`)
+    const compiled = whereSql(sh.table, where)
+    if (compiled.deps?.length && !sync.subqueries)
+      throw new Error(`shape "${sh.name}" reads ${compiled.deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync() or postgresSync().`)
+    const res = await sync.fetchShape({ table: sh.table.name, columns: shapeColumns(sh), where: compiled, protocol: query, signal })
+    // Each must-refetch makes the browser load the whole shape again: worth seeing when tuning rules.
+    if (res.status === 409) log.debug('shape must refetch', { shape: sh.name, userId, reason: res.headers.get('bolide-refetch') ?? 'source' })
+    return res
+  }
+
   const shape = defineRoute({
     method: 'GET',
     path: `${prefix}/shape/:name`,
     inject: { userId: options.userId ?? NoUser, log: Log, sync: Sync },
-    handler: async ({ request, params }, { userId, log, sync }) => {
-      const sh = shapes.get(params.name)
-      if (!sh) throw new HttpError(404, `no shape "${params.name}"`, undefined, 'unknown_shape')
-      let where = sh.where({ userId })
-      // `{ ownerId: userId }` with no user: refuse like `false` (a 500 would make the browser retry), and tell the developer once.
-      const missing = where === false ? undefined : Object.keys(where).find((k) => (where as Record<string, unknown>)[k] === undefined)
-      if (missing !== undefined) {
-        if (!warned.has(sh.name)) log.warn(`shape "${sh.name}": its rule gave ${missing}: undefined, so the request was refused. Return false for no rows.`)
-        warned.add(sh.name)
-        where = false
+    handler: ({ request, params }, { userId, log, sync }) => serveShape(params.name, new URL(request.url).searchParams, request.signal, userId, log, sync!),
+  })
+
+  /**
+   * Waits for changes on several shapes in one request. A browser allows a site six HTTP/1.1 connections, so one
+   * live long-poll per shape would leave none for mutations once a page syncs six shapes. Each entry is a shape
+   * request as `GET shape/:name` takes it (`live=true`, its handle and offset); the answer comes as soon as one of
+   * them has something, with what each of them has by then.
+   */
+  const live = defineRoute({
+    method: 'POST',
+    path: `${prefix}/live`,
+    body: liveRequest,
+    inject: { userId: options.userId ?? NoUser, log: Log, sync: Sync },
+    handler: async ({ body, request }, { userId, log, sync }) => {
+      const first = new AbortController()
+      const stop = () => first.abort()
+      request.signal.addEventListener('abort', stop)
+      try {
+        const answers = await Promise.all(
+          body.shapes.map(async ({ name, query }): Promise<LiveAnswer | undefined> => {
+            try {
+              const res = await serveShape(name, new URLSearchParams(query), first.signal, userId, log, sync!)
+              const messages = res.ok || res.status === 409 ? ((await res.json()) as unknown[]) : undefined
+              // The first shape with news ends the wait for all; one that is merely still up to date doesn't.
+              if (res.status !== 200 || (messages && messages.some((m) => !isUpToDate(m)))) stop()
+              return { status: res.status, headers: liveHeaders(res.headers), ...(messages ? { messages } : { error: await res.text() }) }
+            } catch (e) {
+              stop()
+              if (e instanceof HttpError) return { status: e.status, headers: {}, error: e.message }
+              if (first.signal.aborted && (e as Error)?.name === 'AbortError') return undefined
+              throw e
+            }
+          }),
+        )
+        return Response.json(answers.map((a) => a ?? null), { headers: { 'cache-control': 'no-store' } })
+      } finally {
+        request.signal.removeEventListener('abort', stop)
       }
-      if (where === false) throw new HttpError(userId === undefined ? 401 : 403, `shape "${sh.name}" is not readable here`)
-      return sync!.fetchShape({
-        table: sh.table.name,
-        columns: shapeColumns(sh),
-        where: whereSql(sh.table, where),
-        protocol: new URL(request.url).searchParams,
-        signal: request.signal,
-      })
     },
   })
 
   const providers: AnyService[] = [Setup, Sync, allDeps, ...Object.values(serverDeps), ...(given ? [] : [sqlToken]), ...(options.userId ? [] : [NoUser])]
-  return defineModule({ name: 'data', providers, routes: shapes.size ? [mutate, shape] : [mutate] })
+  return defineModule({ name: 'data', providers, routes: shapes.size ? [mutate, shape, live] : [mutate] })
 }

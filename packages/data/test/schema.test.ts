@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkPatch, defineTable, fromSqlRow, snake, t, toSqlRow, withDefaults, type Insert, type Patch, type Row } from '../src/index.ts'
+import { between, checkPatch, defineTable, fromSqlRow, snake, t, toSqlRow, withDefaults, type Insert, type Patch, type Row } from '../src/index.ts'
 import { migrate, readMigrations, schemaSql, type SqlClient } from '../src/server/index.ts'
 
 const users = defineTable('users', {
@@ -90,6 +90,26 @@ describe('SQL', () => {
     assert.throws(() => schemaSql([todos]), /references "users", which is not in the list/)
   })
 
+  test('a nullable column can default to null', () => {
+    const tasks = defineTable('tasks', { id: t.uuid().primaryKey(), dueAt: t.timestamp().nullable().default(null), note: t.json<{ a: number }>().nullable().default(null) })
+    assert.match(schemaSql([tasks]), /"due_at" timestamptz default null,\n  "note" jsonb default null/)
+    assert.deepEqual(withDefaults(tasks, { id: 'x' }), { id: 'x', dueAt: null, note: null })
+    assert.throws(() => t.text().default(null as never), /not nullable. Call .nullable\(\) first/)
+  })
+
+  test('onDelete goes into the foreign key', () => {
+    const lists = defineTable('lists', { id: t.uuid().primaryKey() })
+    const items = defineTable('items', {
+      id: t.uuid().primaryKey(),
+      listId: t.uuid().references(() => lists, { onDelete: 'cascade' }),
+      movedFrom: t.uuid().nullable().references(() => lists, { onDelete: 'set null' }),
+    })
+    const sql = schemaSql([items, lists])
+    assert.match(sql, /"list_id" uuid not null references "lists" \("id"\) on delete cascade/)
+    assert.match(sql, /"moved_from" uuid references "lists" \("id"\) on delete set null/)
+    assert.throws(() => defineTable('bad', { id: t.uuid().primaryKey(), listId: t.uuid().references(() => lists, { onDelete: 'set null' }) }), /onDelete: 'set null' but isn't nullable/)
+  })
+
   test('migrate applies pending files once, in order, and refuses edited ones', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bolide-migrations-'))
     try {
@@ -151,3 +171,19 @@ void missing
 // @ts-expect-error done is a boolean
 const wrong: Patch<typeof todos> = { done: 'yes' }
 void wrong
+
+describe('between', () => {
+  test('gives a position between neighbours, or past an end', () => {
+    assert.equal(between(undefined, undefined), 1)
+    assert.equal(between(3.5, undefined), 4)
+    assert.equal(between(undefined, 0.25), -1)
+    assert.equal(between(1, 2), 1.5)
+    assert.equal(between(null, 1), 0)
+    assert.throws(() => between(2, 1), /must be smaller/)
+    let hi = 2
+    assert.throws(() => {
+      for (let i = 0; i < 100; i++) hi = between(1, hi)
+    }, /no room left/)
+    assert.ok(hi > 1)
+  })
+})

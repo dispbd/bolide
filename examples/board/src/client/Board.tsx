@@ -1,8 +1,8 @@
-import type { ShapeRow } from '@bolide/data'
+import { between, type ShapeRow } from '@bolide/data'
 import { useMutation, useShape } from '@bolide/react'
 import { useMemo, useState, type DragEvent, type FormEvent } from 'react'
 import { addCard, addLane, boardsShape, cardsShape, deleteBoard, deleteLane, lanesShape, membersShape, moveCard, peopleShape, renameBoard, renameLane } from '../shared/schema.ts'
-import { between, byPosition, go, type Me } from './api.ts'
+import { byPosition, go, type Me } from './api.ts'
 import { CardDialog } from './CardDialog.tsx'
 import { Members } from './Members.tsx'
 

@@ -102,22 +102,48 @@ export interface ElectricOptions {
 
 /** Shapes from an Electric sync service, proxied through the app so read rules always apply. */
 export function electric(options: ElectricOptions): SyncSource {
+  return shapeProxy(options, false)
+}
+
+export interface ShapelineOptions {
+  /** shapeline's base URL, e.g. `http://localhost:3100`. */
+  url: string
+  /** The Postgres schema of the tables, when it isn't `public`. */
+  schema?: string
+  /** shapeline's `SECRET`, sent as a query param; keep it on the server. */
+  secret?: string
+  /** Swappable for tests. */
+  fetch?: typeof fetch
+}
+
+/**
+ * Shapes from [shapeline](https://github.com/dispbd/shapeline), a sync service that speaks Electric's protocol
+ * and also follows rules that read other tables (`query()`): it is told which rows of those tables the rule reads,
+ * and makes clients load the shape again when one of them changes. Proxied through the app like `electric()`.
+ */
+export function shapeline(options: ShapelineOptions): SyncSource {
+  return { ...shapeProxy(options, true), subqueries: true }
+}
+
+function shapeProxy(options: ElectricOptions, deps: boolean): SyncSource {
   const doFetch = options.fetch ?? fetch
+  const name = (table: string) => (options.schema ? `${q(options.schema)}.${q(table)}` : table)
   return {
     async fetchShape({ table, columns, where, protocol, signal }) {
       // Electric wouldn't notice when the other table changes, so the shape would silently go stale.
-      if (where.deps?.length) throw new Error(`electric(): the rule for ${table} reads other tables with query(), which Electric doesn't follow. Use replicationSync() or postgresSync().`)
+      if (!deps && where.deps?.length) throw new Error(`electric(): the rule for ${table} reads other tables with query(), which Electric doesn't follow. Use shapeline(), replicationSync() or postgresSync().`)
       const url = new URL('/v1/shape', options.url)
       for (const p of PROTOCOL) {
         const v = protocol.get(p)
         if (v !== null) url.searchParams.set(p, v)
       }
-      url.searchParams.set('table', options.schema ? `${q(options.schema)}.${q(table)}` : table)
+      url.searchParams.set('table', name(table))
       url.searchParams.set('columns', columns.map(q).join(','))
       if (where.sql) {
         url.searchParams.set('where', where.sql)
         where.params.forEach((v, i) => url.searchParams.set(`params[${i + 1}]`, v))
       }
+      if (deps && where.deps?.length) url.searchParams.set('deps', JSON.stringify(where.deps.map((d) => ({ table: name(d.table), where: d.where.sql, params: d.where.params }))))
       if (options.sourceId) url.searchParams.set('source_id', options.sourceId)
       if (options.secret) url.searchParams.set('secret', options.secret)
       const res = await doFetch(url, { signal })

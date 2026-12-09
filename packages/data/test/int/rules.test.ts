@@ -2,7 +2,7 @@ import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import postgres from 'postgres'
 import { defineShape, defineTable, query, t } from '../../src/index.ts'
-import { postgresSync, replicationSync, schemaSql, type SyncSource } from '../../src/server/index.ts'
+import { postgresSync, replicationSync, schemaSql, shapeline, type SyncSource } from '../../src/server/index.ts'
 import { follower, type Follower } from './follow.ts'
 
 // A rule that reads another table: "todos of the lists I'm a member of", on both Postgres sources.
@@ -14,7 +14,9 @@ const members = defineTable('members', { id: t.integer().primaryKey(), listId: t
 const todos = defineTable('todos', { id: t.integer().primaryKey(), listId: t.integer(), title: t.text() })
 const shared = defineShape('todos.shared', todos, { where: ({ userId }) => (userId ? { listId: { in: query(members, 'listId', { userId }) } } : false) })
 
-for (const source of ['postgresSync', 'replicationSync'] as const)
+// shapeline only when SHAPELINE_URL points at a running one (github.com/dispbd/shapeline).
+const shapelineUrl = process.env.SHAPELINE_URL
+for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['shapeline' as const] : [])] as const)
   describe(`rules across tables (${source})`, () => {
     const schema = `bolide_rules_${source.toLowerCase()}_${process.pid}`
     const slot = `bolide_rules_${process.pid}`
@@ -23,7 +25,12 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
     before(async () => {
       await admin.unsafe(`create schema ${schema}`)
       await sql.unsafe(schemaSql([members, todos]))
-      sync = source === 'postgresSync' ? postgresSync(sql, { longPoll: 300 }) : replicationSync(sql, { url, slot, publication: slot, longPoll: 300 })
+      sync =
+        source === 'postgresSync'
+          ? postgresSync(sql, { longPoll: 300 })
+          : source === 'shapeline'
+            ? shapeline({ url: shapelineUrl!, schema })
+            : replicationSync(sql, { url, slot, publication: slot, longPoll: 300 })
       await sync.start?.(['todos', 'members'])
     })
     after(async () => {

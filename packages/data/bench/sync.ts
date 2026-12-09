@@ -1,10 +1,11 @@
 // Compares the Postgres-only sync sources: how fast a change reaches a live client, how many clients one
 // change fans out to, and what each source costs writers. Run: `npm run bench:sync` (needs DATABASE_URL with
-// wal_level=logical). With ELECTRIC_URL (a running Electric on the same database, `npm run db:up`), Electric too.
+// wal_level=logical). With ELECTRIC_URL (a running Electric on the same database, `npm run db:up`), Electric too;
+// with SHAPELINE_URL (a running shapeline, github.com/dispbd/shapeline), shapeline. SOURCES picks some: `SOURCES=shapeline,electric`.
 import { performance } from 'node:perf_hooks'
 import postgres from 'postgres'
 import { defineShape, defineTable, t } from '../src/index.ts'
-import { electric, postgresSync, replicationSync, schemaSql, shapeColumns, whereSql, type SyncSource } from '../src/server/index.ts'
+import { electric, postgresSync, replicationSync, schemaSql, shapeColumns, shapeline, whereSql, type SyncSource } from '../src/server/index.ts'
 
 const url = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:54321/bolide'
 const N = Number(process.env.N ?? 200)
@@ -141,11 +142,12 @@ async function baseline() {
 }
 
 const slot = `bolide_bench_${process.pid}`
-const results = [
-  await run('postgresSync', (sql) => postgresSync(sql)),
-  await run('replicationSync', (sql) => replicationSync(sql, { url, slot, publication: slot })),
-  ...(process.env.ELECTRIC_URL ? [await run('electric', (_sql, schema) => electric({ url: process.env.ELECTRIC_URL!, schema }))] : []),
-]
+const wanted = (name: string) => !process.env.SOURCES || process.env.SOURCES.split(',').includes(name)
+const results = []
+if (wanted('postgresSync')) results.push(await run('postgresSync', (sql) => postgresSync(sql)))
+if (wanted('replicationSync')) results.push(await run('replicationSync', (sql) => replicationSync(sql, { url, slot, publication: slot })))
+if (process.env.ELECTRIC_URL && wanted('electric')) results.push(await run('electric', (_sql, schema) => electric({ url: process.env.ELECTRIC_URL!, schema })))
+if (process.env.SHAPELINE_URL && wanted('shapeline')) results.push(await run('shapeline', (_sql, schema) => shapeline({ url: process.env.SHAPELINE_URL!, schema })))
 await admin.unsafe(`select pg_drop_replication_slot($1) from pg_replication_slots where slot_name = $1`, [slot])
 await admin.unsafe(`drop publication if exists ${slot}`)
 const none = await baseline()

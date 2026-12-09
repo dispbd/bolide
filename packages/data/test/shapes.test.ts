@@ -2,7 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createApp, createLogger, defineModule, defineService } from '@bolide/core'
 import { defineShape, defineTable, query, t, type ShapeRow } from '../src/index.ts'
-import { dataModule, electric, whereSql, type SqlClient } from '../src/server/index.ts'
+import { dataModule, electric, shapeline, whereSql, type SqlClient } from '../src/server/index.ts'
 
 const users = defineTable('users', { id: t.uuid().primaryKey(), email: t.text(), passwordHash: t.text() })
 const todos = defineTable('todos', {
@@ -84,6 +84,18 @@ describe('shapes', () => {
     const inSchema = electric({ url: 'http://electric:3000', schema: 'app', fetch: async (u) => ((asked = new URL(String(u))), Response.json([])) })
     await inSchema.fetchShape({ table: 'todos', columns: ['id'], where: whereSql(todos, {}), protocol: new URLSearchParams('offset=-1'), signal: AbortSignal.timeout(1000) })
     assert.equal(asked!.searchParams.get('table'), '"app"."todos"', 'a table outside public is named with its schema')
+  })
+
+  test('shapeline() also sends the rows of other tables that a rule reads', async () => {
+    let asked: URL | undefined
+    const source = shapeline({ url: 'http://shapeline:3100', schema: 'app', fetch: async (u) => ((asked = new URL(String(u))), Response.json([])) })
+    assert.equal(source.subqueries, true)
+    const where = whereSql(users, { id: { in: query(todos, 'ownerId', { done: false }) } })
+    await source.fetchShape({ table: 'users', columns: ['id'], where, protocol: new URLSearchParams('offset=-1'), signal: AbortSignal.timeout(1000) })
+    assert.equal(asked!.searchParams.get('table'), '"app"."users"')
+    assert.equal(asked!.searchParams.get('where'), where.sql)
+    assert.deepEqual(JSON.parse(asked!.searchParams.get('deps')!), [{ table: '"app"."todos"', where: '"done" = $1', params: ['false'] }])
+    await assert.rejects(electric({ url: 'http://e', fetch: async () => Response.json([]) }).fetchShape({ table: 'users', columns: ['id'], where, protocol: new URLSearchParams(), signal: AbortSignal.timeout(1000) }), /shapeline\(\)/)
   })
 
   test('the shape route applies the read rule for the current user', async () => {

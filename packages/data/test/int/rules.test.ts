@@ -55,6 +55,8 @@ for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['sh
       }
       throw new Error('never caught up')
     }
+    // shapeline sends the rows a membership change moves in or out; the others make the client load again.
+    const reloads = source !== 'shapeline'
     /** Lets the change log (or the WAL) catch up with what was just committed. */
     const later = () => new Promise((r) => setTimeout(r, 150))
 
@@ -73,17 +75,17 @@ for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['sh
 
       await sql.unsafe(`insert into members values (4, 2, 'ann')`)
       await later()
-      assert.equal(await sync_(ann), true, 'joined: load again')
+      assert.equal(await sync_(ann), reloads, 'joined: load again, or get the rows')
       assert.deepEqual(ann.titles(), ['ann list', 'ann list 2', 'bob list', 'bob list 2'])
 
       await sql.unsafe(`delete from members where id = 1`)
       await later()
-      assert.equal(await sync_(ann), true, 'left: load again')
+      assert.equal(await sync_(ann), reloads, 'left: load again, or lose the rows')
       assert.deepEqual(ann.titles(), ['bob list', 'bob list 2'])
 
       await sql.unsafe(`update members set user_id = 'cat' where id = 4`)
       await later()
-      assert.equal(await sync_(ann), true, 'membership given away')
+      assert.equal(await sync_(ann), reloads, 'membership given away')
       assert.deepEqual(ann.titles(), [])
     })
 
@@ -92,7 +94,12 @@ for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['sh
       await bob.catchUp()
       const t0 = Date.now()
       setTimeout(() => void sql.unsafe(`insert into members values (10, 1, 'bob')`).then(), 50)
-      assert.equal(await bob.poll(true), 'must-refetch')
+      // A live request may answer "still up to date" early (a wake-up meant for an earlier change); ask again.
+      let answer = await bob.poll(true)
+      const joined = () => bob.titles().includes('ann list')
+      while (answer === 'up-to-date' && !joined() && Date.now() - t0 < 600) answer = await bob.poll(true)
+      if (reloads) assert.equal(answer, 'must-refetch')
+      else assert.deepEqual(bob.titles(), ['ann list', 'ann list 2', 'bob list', 'bob list 2'], 'the rows of the list bob joined')
       assert.ok(Date.now() - t0 < 600, 'woken by the change, not the timeout')
     })
   })

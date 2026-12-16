@@ -38,7 +38,9 @@ const server = createServer(async (req, res) => {
   res.on('close', () => abort.abort())
   try {
     const r = await sync.fetchShape({ table, columns: await columnsOf(table), where: { sql: u.searchParams.get('where') ?? '', params }, protocol, signal: abort.signal })
-    res.writeHead(r.status, Object.fromEntries(r.headers))
+    const headers: Record<string, string> = {}
+    r.headers.forEach((v, k) => (headers[k] = v))
+    res.writeHead(r.status, headers)
     res.end(Buffer.from(await r.arrayBuffer()))
   } catch (e) {
     if (!res.headersSent) res.writeHead(500).end(String(e))

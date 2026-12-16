@@ -96,7 +96,8 @@ describe(`board on ${source}`, { skip: !(url && shapelineUrl) && 'set DATABASE_U
     await created.done
     timings["Ann's board is confirmed"] = Math.round(performance.now() - start)
     assert.equal(created.status, 'confirmed')
-    assert.equal(ann.lanes.rows().length, 3)
+    // The server's answer can confirm the board through one shape before the next one brings its lanes.
+    await until(() => ann.lanes.rows().length === 3, "Ann's lanes")
     assert.deepEqual(bob.boards.rows(), [], "Bob isn't on the board")
 
     // Ann invites Bob; once he accepts, his membership row makes shapeline send him the board, its lanes and cards.

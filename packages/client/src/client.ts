@@ -493,13 +493,11 @@ export function createClient(options: ClientOptions) {
             })
           },
           snapshot: (snapshot) => {
-            // The snapshot ends a load's rows: swap them in before it can confirm anything. A reload's swap queues
-            // a rebuild that runs after this handler, so it already sees the snapshot.
-            const reloaded = state.reloading !== undefined
+            // The snapshot ends a load's rows: swap them in before it can confirm anything.
             finishReload(state)
             snapshots.set(state, snapshot)
             recheckWaiters()
-            if (!reloaded) void rebuild()
+            void rebuild()
           },
           reset: () => {
             snapshots.delete(state)

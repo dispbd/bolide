@@ -113,7 +113,9 @@ const STATE_TTL = 10 * 60_000
 const localPath = (p: string | null | undefined) => {
   if (!p || !p.startsWith('/') || !URL.canParse(p, 'http://local.invalid')) return undefined
   const u = new URL(p, 'http://local.invalid')
-  return u.origin === 'http://local.invalid' ? u.pathname + u.search + u.hash : undefined
+  const path = u.pathname + u.search + u.hash
+  // Dot segments can leave a protocol-relative path behind: `/.//evil.com` becomes `//evil.com`.
+  return u.origin === 'http://local.invalid' && !path.startsWith('//') ? path : undefined
 }
 const b64url = (b: Buffer) => b.toString('base64url')
 

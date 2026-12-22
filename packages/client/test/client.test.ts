@@ -403,6 +403,23 @@ describe('a mutation that writes to several shapes', () => {
     client.close()
   })
 
+  test('does not wait for a shape whose query() rule leaves its rows out', async () => {
+    const members = defineTable('members', { id: t.text().primaryKey(), listId: t.uuid(), userId: t.uuid() })
+    const shared = defineShape('items.shared', items, { where: ({ userId }) => ({ listId: { in: query(members, 'listId', { userId: userId! }) } }) })
+    const { client, sinks } = twoShapes(async () => Response.json({ txid: '12' }))
+    client.shape(defineShape('members.all', members)).subscribe(() => {})
+    client.shape(shared).subscribe(() => {})
+    sinks.get('members.all')!.changes([{ type: 'insert', row: { id: 'a', list_id: crypto.randomUUID(), user_id: ann } }], [])
+    const [list, item] = [crypto.randomUUID(), crypto.randomUUID()]
+    const m = client.mutate(createList, { id: list, item })
+    await tick()
+    // Ann isn't a member of the new list, so "items.shared" never gets the item.
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: list, name: 'Groceries' } }], ['12'])
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: item, list_id: list, title: 'Milk' } }], ['12'])
+    await m.done
+    client.close()
+  })
+
   test('a shape that stops no longer holds the confirmation back', async () => {
     const { client, sinks, unwatchItems } = twoShapes(async () => Response.json({ txid: '11' }))
     const [list, item] = [crypto.randomUUID(), crypto.randomUUID()]

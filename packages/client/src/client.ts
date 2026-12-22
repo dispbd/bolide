@@ -691,12 +691,17 @@ export function createClient(options: ClientOptions) {
    */
   function shapesShowing(p: PendingMutation): ShapeState[] {
     const out: ShapeState[] = []
+    // A copy, so tables that resolveQueries reads are cached outside the live view.
+    const v = new Map(view)
     for (const s of shapes.values()) {
       if (!s.stop) continue
       const table = s.shape.table
       const ops = p.ops.filter((op) => op.table === table)
       if (!ops.length) continue
-      const where = s.shape.where({ userId: userId() })
+      const rule = s.shape.where({ userId: userId() })
+      // `matches` lets any `in: query(...)` through, which would make this shape wait for rows the server never
+      // sends it; decide those from the local rows (pending writes included) instead.
+      const where = rule === false ? false : resolveQueries(v, table, rule)
       if (ops.some((op) => s.rows.has(op.key) || (op.type === 'put' && where !== false && matches(table, op.row, where)))) out.push(s)
     }
     return out

@@ -94,8 +94,18 @@ The `sync` option says where changes come from:
 | `replicationSync(sql, { url })` | Postgres with `wal_level=logical` | Reads the write-ahead log in the app. No extra service, and writers don't wait. The default choice. |
 | `postgresSync(sql)` | any Postgres | A trigger writes each change to a log table. Fine for development; writes to synced tables wait for each other. |
 | `electric({ url })` | an [Electric](https://electric-sql.com) service | For many readers of the same rows. Rules that read other tables aren't supported. |
+| `shapeline({ url, secret })` | a [shapeline](https://github.com/dispbd/shapeline) service, Postgres with `wal_level=logical` | A sync service in Rust: one replication slot for every app instance, thousands of live clients per core. Follows rules that read other tables, and sends the rows a change to them moves in or out. |
 
 [ADR 0002](../adr/0002-sync-sources.md) has the measurements. The starters pick `replicationSync` when the database allows it and `postgresSync` otherwise.
+
+`shapeline()` and `electric()` proxy the browser's requests through the app, so the read rules still decide what each user gets; keep the service off the public network and give it a `SECRET` (sent as `Authorization: Bearer`). Run shapeline next to the app on the same database:
+
+```bash
+git clone https://github.com/dispbd/shapeline && docker build -t shapeline shapeline
+docker run -e DATABASE_URL=postgres://... -e SECRET=... -p 3100:3100 shapeline
+```
+
+and pass `sync: shapeline({ url: 'http://shapeline:3100', secret: process.env.SHAPELINE_SECRET })`. Its own docs cover [deployment](https://github.com/dispbd/shapeline/blob/main/docs/deploy.md) and [benchmarks](https://github.com/dispbd/shapeline/blob/main/docs/benchmark.md). It also serves MongoDB, but Bolide's rules compile to SQL, so from Bolide it is Postgres only.
 
 The tables come from migrations: plain SQL files in `migrations/`, applied in order by `migrate(sql, await readMigrations('migrations'))` (the starters do it at start) or `npx bolide db migrate`. `npx bolide db sql` prints `CREATE TABLE` statements for the tables of the schema file (`bolide.schema` in `package.json`), to start a new migration from.
 

@@ -55,11 +55,11 @@ The image applies migrations at start, keeps uploads in `/data/uploads` (a volum
 
 Jobs are kept in Postgres (`postgresQueue`), so the digest runs once a day however many instances there are.
 
-## On shapeline (experiment)
+## On shapeline
 
-[shapeline](https://github.com/dispbd/shapeline) is a standalone Rust sync service that speaks the same shape
+[shapeline](https://github.com/dispbd/shapeline) is a separate Rust sync service that speaks the same shape
 protocol and follows rules that read other tables, which every board shape does (`members`). To serve the board's
-shapes from it instead of the app's own replication, start shapeline on the same database and set `SHAPELINE_URL`:
+shapes from it instead of the app's own replication, start shapeline on the same database and set `SHAPELINE_URL` (and `SHAPELINE_SECRET` when it runs with `SECRET`):
 
 ```bash
 # Postgres with wal_level=logical (docker-compose.yml starts one)

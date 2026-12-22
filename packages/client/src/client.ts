@@ -166,11 +166,19 @@ export function createClient(options: ClientOptions) {
   const pending: PendingMutation[] = []
   /** Table name → rows as the UI sees them: synced rows of every active shape, then pending writes. */
   let view = new Map<string, Rows>()
-  const seenTxids = new Set<string>()
-  const txidWaiters = new Map<string, () => void>()
+  /** Txid → the shapes whose stream has brought it. */
+  const seenTxids = new Map<string, Set<ShapeState>>()
+  /** Mutations waiting for their txid: each checks again after every txid, snapshot or stopped stream. */
+  const txidWaiters = new Set<() => void>()
+  /** Txids that a mutation is waiting on: kept when `seenTxids` is trimmed, or it would wait out the timeout. */
+  const waitedTxids = new Set<string>()
+  const recheckWaiters = () => {
+    for (const check of [...txidWaiters]) check()
+  }
   /** The snapshot each shape's rows were last loaded in. */
   const snapshots = new Map<ShapeState, SyncSnapshot>()
-  const inSnapshot = (txid: string) => [...snapshots.values()].some((s) => visibleIn(txid, s))
+  /** Whether shape `s` has the effects of transaction `txid`: its stream brought the txid, or a load already showed it. */
+  const hasTxid = (s: ShapeState, txid: string) => !!seenTxids.get(txid)?.has(s) || (snapshots.has(s) && visibleIn(txid, snapshots.get(s)!))
 
   // ---- status and storage ----
 
@@ -216,8 +224,14 @@ export function createClient(options: ClientOptions) {
     return rows
   }
 
-  /** A MutatorTx over a working copy of the view; its writes are recorded as ops. */
-  function localTx(v: Map<string, Rows>, ops: Op[]): MutatorTx {
+  /**
+   * A MutatorTx over a working copy of the view; its writes are recorded as ops. In a `replay` (a rebase over new
+   * synced rows) an insert may find its row already there: one shape has brought it before the others brought the
+   * rest of the transaction, so the insert writes over it instead of failing the whole run. The cost: a real clash
+   * of keys (someone else made the same key) shows the local row until the server rejects the mutation, and values
+   * the client filled in (defaults such as `now()`) show over the server's until it is confirmed.
+   */
+  function localTx(v: Map<string, Rows>, ops: Op[], replay = false): MutatorTx {
     const invalid = (issues: { message: string }[]) => {
       throw new MutatorError('invalid_input', issues.map((i) => i.message).join('; '))
     }
@@ -238,7 +252,7 @@ export function createClient(options: ClientOptions) {
         const full = withDefaults(table, row as Record<string, unknown>) as Record<string, unknown>
         const key = keyOf(table, full)
         const rows = tableView(v, table)
-        if (rows.has(key)) throw new MutatorError('conflict', `${table.name} ${key} already exists.`)
+        if (rows.has(key) && !replay) throw new MutatorError('conflict', `${table.name} ${key} already exists.`)
         rows.set(key, full)
         ops.push({ table, type: 'put', key, row: full })
         return structuredClone(full) as never
@@ -299,10 +313,10 @@ export function createClient(options: ClientOptions) {
     return out as Where<AnyTable>
   }
 
-  async function runLocal(p: PendingMutation, v: Map<string, Rows>): Promise<void> {
+  async function runLocal(p: PendingMutation, v: Map<string, Rows>, replay = false): Promise<void> {
     const ops: Op[] = []
     try {
-      await p.mutator.run({ tx: localTx(v, ops), input: p.input, side: 'client', userId: userId() })
+      await p.mutator.run({ tx: localTx(v, ops, replay), input: p.input, side: 'client', userId: userId() })
       p.ops = ops
     } catch (e) {
       // A writes-then-throws run must not leave half its writes in the working copy.
@@ -329,7 +343,7 @@ export function createClient(options: ClientOptions) {
       for (const p of pending) {
         if (!p.mutator.local) continue
         // A pending change that no longer applies to the new rows (the server already has it, or it conflicts) shows nothing.
-        await runLocal(p, next).catch(() => {})
+        await runLocal(p, next, true).catch(() => {})
       }
       view = next
       publish()
@@ -376,11 +390,13 @@ export function createClient(options: ClientOptions) {
       else s.rows.set(key, c.type === 'update' ? { ...s.rows.get(key), ...row } : row)
     }
     for (const t of txids) {
-      seenTxids.add(t)
-      txidWaiters.get(t)?.()
+      const seen = seenTxids.get(t)
+      if (seen) seen.add(s)
+      else seenTxids.set(t, new Set([s]))
     }
-    // Only txids that arrive before their mutation's answer matter; keep the newest few.
-    if (seenTxids.size > 1000) for (const t of seenTxids) if (seenTxids.delete(t) && seenTxids.size <= 500) break
+    // Only txids whose mutation hasn't been confirmed yet matter; keep the newest few.
+    if (seenTxids.size > 1000) for (const t of seenTxids.keys()) if (!waitedTxids.has(t) && seenTxids.delete(t) && seenTxids.size <= 500) break
+    if (txids.length) recheckWaiters()
     void rebuild()
   }
 
@@ -420,6 +436,7 @@ export function createClient(options: ClientOptions) {
               state.stop = undefined
               state.rows.clear()
               state.status = 'loading'
+              recheckWaiters()
               void rebuild()
             }, 0)
         }
@@ -453,7 +470,7 @@ export function createClient(options: ClientOptions) {
           },
           snapshot: (snapshot) => {
             snapshots.set(state, snapshot)
-            for (const [t, done] of [...txidWaiters]) if (visibleIn(t, snapshot)) done()
+            recheckWaiters()
           },
           reset: () => {
             snapshots.delete(state)
@@ -671,22 +688,54 @@ export function createClient(options: ClientOptions) {
   }
   globalThis.addEventListener?.('online', onOnline)
 
-  async function confirm(p: PendingMutation, txid: string | undefined) {
-    const synced = new Set([...shapes.values()].filter((s) => s.stop).map((s) => s.shape.table))
-    const waits = p.ops.some((op) => synced.has(op.table))
-    if (txid !== undefined && waits && !seenTxids.has(txid) && !inSnapshot(txid)) {
-      const id = txid
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, confirmTimeout)
-        function done() {
-          clearTimeout(timer)
-          txidWaiters.delete(id)
-          resolve()
-        }
-        txidWaiters.set(id, done)
-      })
+  /**
+   * The streaming shapes that show a row this mutation wrote: the shapes it already was in (an update or delete
+   * reaches them), and the shapes whose rule takes the new row. Each must bring the change before the optimistic
+   * copy goes, or the row would vanish from that shape for a moment. Taken when the server answers: a shape that
+   * starts streaming later isn't waited for (its first load usually shows the change anyway).
+   */
+  function shapesShowing(p: PendingMutation): ShapeState[] {
+    const out: ShapeState[] = []
+    // A copy, so tables that resolveQueries reads are cached outside the live view.
+    const v = new Map(view)
+    for (const s of shapes.values()) {
+      if (!s.stop) continue
+      const table = s.shape.table
+      const ops = p.ops.filter((op) => op.table === table)
+      if (!ops.length) continue
+      const rule = s.shape.where({ userId: userId() })
+      // `matches` lets any `in: query(...)` through, which would make this shape wait for rows the server never
+      // sends it; decide those from the local rows (pending writes included) instead. When the other table isn't
+      // synced here, the shape isn't waited for: the safe side, at worst a brief flicker instead of a long wait.
+      const where = rule === false ? false : resolveQueries(v, table, rule)
+      if (ops.some((op) => s.rows.has(op.key) || (op.type === 'put' && where !== false && matches(table, op.row, where)))) out.push(s)
     }
-    if (txid !== undefined) seenTxids.delete(txid)
+    return out
+  }
+
+  async function confirm(p: PendingMutation, txid: string | undefined) {
+    if (txid !== undefined) {
+      const id = txid
+      const showing = shapesShowing(p)
+      // A shape that stopped streaming has nothing more to bring.
+      const waiting = () => showing.some((s) => s.stop && !hasTxid(s, id))
+      waitedTxids.add(id)
+      if (waiting())
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, confirmTimeout)
+          function check() {
+            if (closed || !waiting()) done()
+          }
+          function done() {
+            clearTimeout(timer)
+            txidWaiters.delete(check)
+            resolve()
+          }
+          txidWaiters.add(check)
+        })
+      waitedTxids.delete(id)
+      seenTxids.delete(id)
+    }
     if (closed) return // close() already rejected it
     p.status = 'confirmed'
     await finish(p)
@@ -735,7 +784,7 @@ export function createClient(options: ClientOptions) {
         reject(p, closedError())
       }
       for (const wake of [...naps]) wake()
-      for (const done of [...txidWaiters.values()]) done()
+      recheckWaiters()
       for (const s of shapes.values()) {
         s.stop?.()
         s.stop = undefined

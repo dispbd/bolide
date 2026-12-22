@@ -136,6 +136,11 @@ interface ShapeState {
   markReady: () => void
   saveTimer?: ReturnType<typeof setTimeout>
   position?: SyncPosition
+  /**
+   * After must-refetch: the rows of the load in progress, with the txids it brought. `rows` keeps showing the
+   * old rows until the load's snapshot (or up-to-date) arrives, then the two are swapped in one step.
+   */
+  reloading?: { rows: Rows; txids: string[] }
 }
 
 const closedError = () => new MutationRejected('the client was closed before the server confirmed this change', 0, 'closed')
@@ -383,15 +388,31 @@ export function createClient(options: ClientOptions) {
 
   function applySync(s: ShapeState, changes: SyncChange[], txids: readonly string[]) {
     const table = s.shape.table
+    const rows = s.reloading?.rows ?? s.rows
     for (const c of changes) {
       const row = normalizeRow(table, fromSqlRow(table, c.row)) as Record<string, unknown>
       const key = keyOf(table, row)
-      if (c.type === 'delete') s.rows.delete(key)
-      else s.rows.set(key, c.type === 'update' ? { ...s.rows.get(key), ...row } : row)
+      if (c.type === 'delete') rows.delete(key)
+      else rows.set(key, c.type === 'update' ? { ...rows.get(key), ...row } : row)
     }
+    // Rows that aren't shown yet can't confirm a mutation: its optimistic copy would go before they replace it.
+    if (s.reloading) s.reloading.txids.push(...txids)
+    else seen(s, txids)
+  }
+
+  /** The load after must-refetch is complete: its rows replace the old ones, and its txids count from now. */
+  function finishReload(s: ShapeState) {
+    const r = s.reloading
+    if (!r) return
+    s.reloading = undefined
+    s.rows = r.rows
+    seen(s, r.txids)
+  }
+
+  function seen(s: ShapeState, txids: readonly string[]) {
     for (const t of txids) {
-      const seen = seenTxids.get(t)
-      if (seen) seen.add(s)
+      const by = seenTxids.get(t)
+      if (by) by.add(s)
       else seenTxids.set(t, new Set([s]))
     }
     // Only txids whose mutation hasn't been confirmed yet matter; keep the newest few.
@@ -435,6 +456,7 @@ export function createClient(options: ClientOptions) {
               state.stop()
               state.stop = undefined
               state.rows.clear()
+              state.reloading = undefined
               state.status = 'loading'
               recheckWaiters()
               void rebuild()
@@ -459,6 +481,10 @@ export function createClient(options: ClientOptions) {
           },
           upToDate: () => {
             setStatus({ online: true })
+            if (state.reloading) {
+              finishReload(state)
+              void rebuild()
+            }
             if (state.status === 'ready') return
             // After the rebuild that applySync queued, so `await ready` sees the first rows.
             void rebuild().then(() => {
@@ -469,12 +495,17 @@ export function createClient(options: ClientOptions) {
             })
           },
           snapshot: (snapshot) => {
+            // The snapshot ends a load's rows: swap them in before it can confirm anything.
+            finishReload(state)
             snapshots.set(state, snapshot)
             recheckWaiters()
+            void rebuild()
           },
           reset: () => {
             snapshots.delete(state)
-            state.rows.clear()
+            // The old rows stay on screen until the new load is in: clearing them now would make every row of
+            // the shape vanish for the length of a request (a whole board, say, after the user joined it).
+            state.reloading = { rows: new Map(), txids: [] }
             clearTimeout(state.saveTimer)
             state.saveTimer = undefined
             write((st) => st.delete(shapeKey(shapeId(sh))), 'delete')

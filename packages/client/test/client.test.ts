@@ -112,6 +112,74 @@ describe('client', () => {
     assert.deepEqual(view.rows().map((r) => r.title), ['Shared'])
   })
 
+  test('a must-refetch keeps the old rows on screen until the new load is in', async () => {
+    const { view, sinks } = setup()
+    const sink = sinks.get('todos.mine')!
+    const a = crypto.randomUUID()
+    const b = crypto.randomUUID()
+    sink.changes([{ type: 'insert', row: row(a, 'Old') }], [])
+    sink.upToDate()
+    await view.ready
+    sink.reset()
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['Old'])
+    // Half a load shows nothing new yet: it would replace the old rows with a partial set.
+    sink.changes([{ type: 'insert', row: row(b, 'New') }], [])
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['Old'])
+    sink.snapshot!({ xmin: '5', xmax: '5', xip: [] })
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['New'])
+    // A load without a snapshot (an older server) ends at up-to-date.
+    sink.reset()
+    sink.changes([{ type: 'insert', row: row(a, 'Back') }], [])
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['New'])
+    sink.upToDate()
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['Back'])
+    assert.equal(view.status, 'ready')
+  })
+
+  test('a row confirmed by the stream stays through a must-refetch that follows', async () => {
+    const { client, view, sinks } = setup(() => Response.json({ txid: '8' }), 60_000)
+    const sink = sinks.get('todos.mine')!
+    sink.upToDate()
+    await view.ready
+    const id = crypto.randomUUID()
+    const m = client.mutate(create, { id, title: 'Launch' })
+    await tick()
+    // The stream brings the row, then the server asks for a reload (a table the rule reads changed in the same
+    // transaction): the row must not vanish while the reload is on its way.
+    sink.changes([{ type: 'insert', row: row(id, 'Launch') }], ['8'])
+    await m.done
+    sink.reset()
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['Launch'])
+    sink.changes([{ type: 'insert', row: row(id, 'Launch') }], [])
+    sink.snapshot!({ xmin: '9', xmax: '9', xip: [] })
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title), ['Launch'])
+  })
+
+  test('txids in a reload confirm only once its rows are shown', async () => {
+    const { client, view, sinks } = setup(() => Response.json({ txid: '12' }), 60_000)
+    const sink = sinks.get('todos.mine')!
+    sink.upToDate()
+    await view.ready
+    const id = crypto.randomUUID()
+    const m = client.mutate(create, { id, title: 'Mine' })
+    await tick()
+    sink.reset()
+    sink.changes([{ type: 'insert', row: row(id, 'Mine') }], ['12'])
+    await tick()
+    assert.equal(m.status, 'sent')
+    assert.deepEqual(view.rows().map((r) => r.title), ['Mine'])
+    sink.upToDate()
+    await m.done
+    assert.deepEqual(view.rows().map((r) => r.title), ['Mine'])
+  })
+
   test('a txid that a loaded snapshot already shows confirms when the answer comes', async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => (release = r))

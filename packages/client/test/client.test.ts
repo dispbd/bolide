@@ -320,6 +320,104 @@ describe('visibleIn', () => {
   })
 })
 
+describe('a mutation that writes to several shapes', () => {
+  const lists = defineTable('lists', { id: t.uuid().primaryKey(), name: t.text() })
+  const items = defineTable('items', { id: t.uuid().primaryKey(), listId: t.uuid(), title: t.text() })
+  const allLists = defineShape('lists.all', lists)
+  const allItems = defineShape('items.all', items)
+  const createList = defineMutator({
+    name: 'lists.create',
+    input: z.object({ id: z.uuid(), item: z.uuid() }),
+    async run({ tx, input }) {
+      await tx.insert(lists, { id: input.id, name: 'Groceries' })
+      await tx.insert(items, { id: input.item, listId: input.id, title: 'Milk' })
+    },
+  })
+
+  function twoShapes(answer: () => Promise<Response>, confirmTimeout = 60_000) {
+    const sinks = new Map<string, SyncSink>()
+    const client = createClient({
+      transport: { subscribe: ({ shape }, sink) => (sinks.set(shape.name, sink), () => {}) },
+      mutators: [createList],
+      userId: () => ann,
+      confirmTimeout,
+      fetch: answer,
+    })
+    const [listView, itemView] = [client.shape(allLists), client.shape(allItems)]
+    listView.subscribe(() => {})
+    const unwatchItems = itemView.subscribe(() => {})
+    for (const sink of sinks.values()) sink.upToDate()
+    return { client, listView, itemView, sinks, unwatchItems }
+  }
+
+  test('keeps its rows in a shape until that shape has synced them too', async () => {
+    const { client, listView, itemView, sinks } = twoShapes(async () => Response.json({ txid: '8' }))
+    await Promise.all([listView.ready, itemView.ready])
+    const [list, item] = [crypto.randomUUID(), crypto.randomUUID()]
+    const m = client.mutate(createList, { id: list, item })
+    await m.applied
+    await tick()
+    assert.equal(m.status, 'sent')
+    // The list's shape brings the transaction first; the item's shape hasn't yet.
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: list, name: 'Groceries' } }], ['8'])
+    for (let i = 0; i < 5; i++) await tick()
+    assert.equal(m.status, 'sent', 'still waiting for the items shape')
+    assert.deepEqual(listView.rows().map((r) => r.name), ['Groceries'])
+    assert.deepEqual(itemView.rows().map((r) => r.title), ['Milk'], 'the optimistic item stays')
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: item, list_id: list, title: 'Milk' } }], ['8'])
+    await m.done
+    assert.deepEqual(itemView.rows().map((r) => r.title), ['Milk'])
+    client.close()
+  })
+
+  test('shows all its rows while some of them already came from the server', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const { client, listView, itemView, sinks } = twoShapes(async () => (await gate, Response.json({ txid: '9' })))
+    const [list, item] = [crypto.randomUUID(), crypto.randomUUID()]
+    const m = client.mutate(createList, { id: list, item })
+    await m.applied
+    // The list syncs before the server's answer: replaying the insert over it must not drop the item.
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: list, name: 'Groceries' } }], ['9'])
+    for (let i = 0; i < 5; i++) await tick()
+    assert.deepEqual(listView.rows().map((r) => r.name), ['Groceries'])
+    assert.deepEqual(itemView.rows().map((r) => r.title), ['Milk'])
+    release()
+    for (let i = 0; i < 5; i++) await tick()
+    assert.equal(m.status, 'sent')
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: item, list_id: list, title: 'Milk' } }], ['9'])
+    await m.done
+    client.close()
+  })
+
+  test('does not wait for a shape its rows are not in', async () => {
+    const { client, sinks } = twoShapes(async () => Response.json({ txid: '10' }))
+    const other = defineShape('items.other', items, { where: () => ({ listId: crypto.randomUUID() }) })
+    client.shape(other).subscribe(() => {})
+    const [list, item] = [crypto.randomUUID(), crypto.randomUUID()]
+    const m = client.mutate(createList, { id: list, item })
+    await tick()
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: list, name: 'Groceries' } }], ['10'])
+    sinks.get('items.all')!.changes([{ type: 'insert', row: { id: item, list_id: list, title: 'Milk' } }], ['10'])
+    await m.done
+    client.close()
+  })
+
+  test('a shape that stops no longer holds the confirmation back', async () => {
+    const { client, sinks, unwatchItems } = twoShapes(async () => Response.json({ txid: '11' }))
+    const [list, item] = [crypto.randomUUID(), crypto.randomUUID()]
+    const m = client.mutate(createList, { id: list, item })
+    await tick()
+    sinks.get('lists.all')!.changes([{ type: 'insert', row: { id: list, name: 'Groceries' } }], ['11'])
+    for (let i = 0; i < 5; i++) await tick()
+    assert.equal(m.status, 'sent')
+    // Nobody watches the items any more (the component unmounted).
+    unwatchItems()
+    await m.done
+    client.close()
+  })
+})
+
 describe('tx.find in the browser', () => {
   test('reads synced and pending rows, resolving query() from local rows', async () => {
     const members = defineTable('members', { id: t.text().primaryKey(), listId: t.uuid(), userId: t.uuid() })

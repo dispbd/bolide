@@ -72,12 +72,19 @@ export function postgresSync(sql: ListeningSqlClient, options: PostgresSyncOptio
     }))
   let lastPrune = 0
   const installed = new Map<string, Promise<unknown>>()
-  // Concurrent first requests share one install; the SQL is idempotent anyway.
+  // Concurrent first requests for a table share one install. Installs for different tables take turns: each
+  // replaces the shared trigger function, and two transactions doing that at once fail with "tuple concurrently
+  // updated" (a page's first shapes all ask at the same moment).
   const install = (table: string) => {
     if (options.install === false) return
     let p = installed.get(table)
     if (!p) {
-      p = Promise.resolve(sql.begin(async (tx) => tx.unsafe(devSyncSql([table])))).catch((e: unknown) => {
+      p = Promise.resolve(
+        sql.begin(async (tx) => {
+          await tx.unsafe(`select pg_advisory_xact_lock(hashtext('bolide_changes_install'))`)
+          return tx.unsafe(devSyncSql([table]))
+        }),
+      ).catch((e: unknown) => {
         installed.delete(table)
         throw e
       })

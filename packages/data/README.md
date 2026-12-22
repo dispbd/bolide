@@ -30,10 +30,14 @@ type TodoPatch = Patch<typeof todos> // any column but the primary key
 ```
 
 - **Column types:** `text`, `integer` (32-bit), `real`, `numeric` (a decimal string such as `"12.50"`, so money keeps its precision), `boolean`, `uuid`, `timestamp` (an ISO 8601 string with a zone), `date` (`YYYY-MM-DD`), `json<T>()` (`jsonb`), `enum([...])` (`text` with a check constraint). Timestamps and decimals are strings so they survive JSON on every hop between the database, the sync stream and the browser unchanged.
-- **Modifiers:** `.primaryKey()` (exactly one per table: sync addresses rows by it), `.nullable()`, `.default(value)`, `.defaultRandom()` for uuids, `.defaultNow()` for timestamps, `.unique()`, `.references(() => table)`, `.named('sql_name')`.
+- **Modifiers:** `.primaryKey()` (exactly one per table: sync addresses rows by it), `.nullable()`, `.default(value)` (`.nullable().default(null)` too), `.defaultRandom()` for uuids, `.defaultNow()` for timestamps, `.unique()`, `.references(() => table, { onDelete })`, `.named('sql_name')`. `onDelete: 'cascade'` deletes the row with the one it points at, `'set null'` clears the column (it must be nullable); the browser does the same to its synced rows when a mutator deletes, so a deleted list's items vanish with it at once.
 - **Names:** keys are camelCase in code and snake_case in SQL (`ownerId` is `owner_id`). `toSqlRow` and `fromSqlRow` convert.
 - **Validation:** a table is a [Standard Schema](https://standardschema.dev) for its inserts. It reports bad and unknown columns, and its output is the full row with defaults filled in. `checkPatch(table, value)` checks updates. Generated defaults (`defaultRandom`, `defaultNow`) are computed where the insert runs; for a row created optimistically in the browser, pass the id in yourself so the server stores the same one.
 - **Mistakes fail at definition:** a missing or nullable primary key, two keys mapping to one SQL name, a name that isn't a SQL identifier, a default of the wrong type.
+
+### Positions
+
+For rows in a user's order (cards in a lane), keep a `t.real()` position and place a row with `between(before, after)`: the midpoint of its neighbours, or one past an end. A move writes only the moved row, so two people reordering the same list don't undo each other's moves. A gap halves with each insert into it; after about 50 in the same spot `between` throws a `RangeError`, and the rows need renumbering.
 
 ## SQL and migrations
 
@@ -74,6 +78,7 @@ export const toggle = defineMutator({
 ```
 
 - `tx.get`, `tx.insert`, `tx.update` and `tx.delete` take a table and are typed by it. Values are checked against the table on the server before they reach SQL. `tx.get` locks the row (`FOR UPDATE`), so read-then-write mutators don't lose concurrent changes.
+- `tx.find(table, where)` reads the rows that match, with the same conditions as a shape's rule (`query(...)` included), in no particular order and without locking them. In the browser it sees the rows the client has synced plus its pending changes, so a mutator that needs, say, the last card of a lane gets the same answer on both sides when the lane's shape is loaded.
 - `MutatorError` codes become HTTP statuses: `invalid_input` 400, `forbidden` 403, `not_found` 404, `conflict` 409. Any other error is a 500 and rolls the transaction back too.
 - `local: false` marks a mutator the browser can't run (it needs rows the browser doesn't have, or secrets): the browser sends it and waits.
 - Names are stable identifiers (`'todos.toggle'`): the browser sends them, so renaming one is a breaking change for open tabs.
@@ -109,6 +114,18 @@ export const placeOrderOnServer = onServer(placeOrder, {
 })
 ```
 
+On the server a mutator also gets `transaction`, the database transaction it runs in. `transaction.afterCommit(fn)` runs `fn` after the commit and never after a rollback (a failure there is logged; the mutation has already succeeded). `transaction.sql` runs SQL in it. Jobs go through the queue with `{ tx: transaction }`, so a mutation that is rejected leaves no job behind:
+
+```ts
+export const deleteCardOnServer = onServer(deleteCard, {
+  inject: { queue: Queue },
+  async run({ tx, input, transaction }, { queue }) {
+    await tx.delete(cards, input.id)
+    await queue.enqueue(DeleteFiles, { cardId: input.id }, { tx: transaction })
+  },
+})
+```
+
 ## Shapes
 
 ```ts
@@ -134,7 +151,23 @@ export const sharedTodos = defineShape('todos.shared', todos, {
 })
 ```
 
-The server runs it as a subquery. When a `members` row that matches `{ userId }` is added, changed or deleted, the shape's clients load it again, so todos appear and vanish as the user joins and leaves lists; changes to other users' memberships cost them nothing. Queries can nest three deep, and the column types must match (TypeScript checks it). `replicationSync()` and `postgresSync()` follow such rules; `dataModule` refuses them at boot with `electric()`, which wouldn't notice the other table change. In the browser, a pending change to a row with such a rule is shown, and the server's answer decides.
+The server runs it as a subquery. When a `members` row that matches `{ userId }` is added, changed or deleted, the shape's clients load it again, so todos appear and vanish as the user joins and leaves lists; changes to other users' memberships cost them nothing. Each must-refetch logs `shape must refetch` at debug level with the shape, the user and why (`rule`, `expired`, `truncate`, `handle`), which the response also carries in a `bolide-refetch` header: a rule that reloads too often shows there. Queries can nest three deep, and the column types must match (TypeScript checks it). `replicationSync()` and `postgresSync()` follow such rules; `dataModule` refuses them at boot with `electric()`, which wouldn't notice the other table change. In the browser, a pending change to a row with such a rule is shown, and the server's answer decides.
+
+### Params
+
+A shape can take params, such as the board whose cards to sync, so the browser loads one board at a time instead of every board the user can see:
+
+```ts
+export const boardCards = defineShape('cards.ofBoard', cards, {
+  params: v.object({ boardId: v.string() }),
+  where: ({ userId, params }) => (userId ? { boardId: params.boardId, ...memberOf(userId) } : false),
+})
+
+// In the browser:
+useShape(boardCards.with({ boardId }))
+```
+
+`params` is any Standard Schema. `with(params)` gives the shape to sync, and the same params give the same object, so it can go straight into a hook. The browser sends the params as JSON (`?args=`); the server checks them with the schema (a 400 `invalid_params` when they don't fit) and passes the result to `where`, which still decides what the user may read: params only narrow it. Each params value is its own stream and its own entry in client storage.
 
 On the server, add the shapes and a sync source to `dataModule`:
 
@@ -145,6 +178,8 @@ dataModule({ sql, tables, mutators, shapes: [myTodos, directory], sync: electric
 ```
 
 `GET /api/data/shape/todos.mine` proxies the [Electric](https://electric-sql.com) shape protocol. Only Electric's own protocol params (`offset`, `handle`, `live`, `cursor`...) pass through from the browser. Cache headers become `private` with `Vary: cookie, authorization`, because the rows depend on who asks. For Electric Cloud, pass `sourceId` and `secret`; they stay on the server. Tables outside `public` need `schema: 'app'`, since Electric doesn't follow the app's `search_path`.
+
+`POST /api/data/live` takes `{ shapes: [{ name, query }] }`, where each `query` is what `GET shape/:name` would get (`live=true`, its handle and offset), and answers as soon as one of them has a change, with each shape's answer in order. `bolideTransport()` in `@bolide/client` uses it, so a page holds one long-poll however many shapes it syncs.
 
 ### Without Electric: logical replication
 
@@ -168,7 +203,7 @@ dataModule({ sql, tables, mutators, shapes, sync: replicationSync(sql, { url: pr
 
 ### Without Electric: development and tests
 
-Electric is a separate service, and both it and `replicationSync` need `wal_level=logical`. For development and tests, `postgresSync(sql)` serves the same shape protocol from Postgres alone, so the browser keeps using `electricTransport()`:
+Electric is a separate service, and both it and `replicationSync` need `wal_level=logical`. For development and tests, `postgresSync(sql)` serves the same shape protocol from Postgres alone, so the browser keeps using the same transport:
 
 ```ts
 import { dataModule, electric, postgresSync } from '@bolide/data/server'

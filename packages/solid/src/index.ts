@@ -47,7 +47,7 @@ function tie(off: () => void) {
  * Solid primitives bound to `client`, for Solid 1.8 and 2. Make them once, next to the client:
  *
  * ```ts
- * export const { createShape, createMutation } = bolide(createClient({ transport: electricTransport(), mutators }))
+ * export const { createShape, createMutation } = bolide(createClient({ transport: bolideTransport(), mutators }))
  * ```
  */
 export function bolide(client: Client): Bolide {

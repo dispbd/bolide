@@ -38,6 +38,7 @@ export function electricTransport(options: ElectricTransportOptions = {}): SyncT
           } else if (isControlMessage(m)) {
             if (changes.length) sink.changes(changes.splice(0), [...txids])
             if (m.headers.control === 'must-refetch') sink.reset()
+            else if (m.headers.control === 'snapshot-end') sink.snapshot?.({ xmin: String(m.headers.xmin), xmax: String(m.headers.xmax), xip: m.headers.xip_list.map(String) })
             else if (m.headers.control === 'up-to-date') {
               upToDate = true
               sink.upToDate()

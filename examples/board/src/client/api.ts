@@ -42,12 +42,4 @@ export function go(path: string) {
   dispatchEvent(new PopStateEvent('popstate'))
 }
 
-/** Where a row goes between two neighbours: the midpoint, or one step past the end. */
-export function between(before: number | undefined, after: number | undefined) {
-  if (before === undefined && after === undefined) return 1
-  if (before === undefined) return after! - 1
-  if (after === undefined) return before + 1
-  return (before + after) / 2
-}
-
 export const byPosition = <T extends { position: number }>(rows: readonly T[]) => [...rows].sort((a, b) => a.position - b.position)

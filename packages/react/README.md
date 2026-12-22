@@ -3,12 +3,11 @@
 React hooks for [`@bolide/client`](../client/README.md): live rows from shapes and optimistic mutations, typed from the same definitions the server uses.
 
 ```tsx
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { BolideProvider, useMutation, useShape } from '@bolide/react'
 import { create, toggle, myTodos } from './shared/schema'
 
-const client = createClient({ transport: electricTransport(), mutators: [create, toggle] })
+const client = createClient({ transport: bolideTransport(), mutators: [create, toggle] })
 
 root.render(<BolideProvider client={client}><Todos /></BolideProvider>)
 

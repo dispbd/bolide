@@ -47,3 +47,22 @@ Translations follow the default catalog's shape. A message missing from a transl
 `T` (request-scoped) translates into the request's locale, found in order by `detect` (default `['query', 'cookie', 'header']`): `?lang=ru`, a `lang` cookie, then `Accept-Language` with its weights. Regional tags match their language (`ru-RU` finds `ru`, `pt` finds `pt-BR`); anything unsupported falls through to the next source and finally to the default locale. `T` also has `number(n, options)` and `date(d, options)`.
 
 `I18n` (singleton) and the returned `i18n` object work outside requests: `i18n.in('ru').t('hello', { name })` for mail and jobs, `i18n.match(header)` to pick a locale yourself.
+
+## In the browser
+
+`@bolide/i18n/browser` has the same messages and rules without the server parts (and without `@bolide/core`), so a catalog file shared by both sides gives the same text on each:
+
+```ts
+// shared/messages.ts
+export const messages = { hello: 'Hello, {name}!' } as const
+export const translations = { ru: { hello: 'Привет, {name}!' } }
+
+// client
+import { browserLocale, createI18n, rememberLocale } from '@bolide/i18n/browser'
+const { i18n } = createI18n({ defaultLocale: 'en', messages, translations })
+const t = i18n.in(browserLocale(i18n))
+t.t('hello', { name: 'Ann' })
+rememberLocale('ru') // the `lang` cookie: the server answers in Russian too
+```
+
+`browserLocale(i18n)` looks where the server does: `?lang=`, the `lang` cookie, then `navigator.languages`. On the server, `defineI18n({ messages, translations })` takes the same objects.

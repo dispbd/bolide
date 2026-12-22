@@ -9,6 +9,11 @@
       "bolide-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./browser": {
+      "bolide-source": "./src/browser.ts",
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
     }
   },
   "peerDependencies": {
@@ -20,7 +25,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json"
+    "build": "node ../../scripts/clean.mjs dist && tsc -p tsconfig.build.json"
   },
   "engines": {
     "node": ">=20.6"

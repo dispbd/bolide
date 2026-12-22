@@ -5,11 +5,11 @@ A team kanban board built with [Bolide](https://github.com/dispbd/bolide), as a 
 ```bash
 npm install
 docker compose up -d postgres mailpit   # or set DATABASE_URL to your own Postgres
-MAIL_API_URL=http://localhost:8025/api/v1/send npm run dev   # http://localhost:3000; mail at http://localhost:8025
+MAILPIT_URL=http://localhost:8025 npm run dev   # http://localhost:3000; mail at http://localhost:8025
 DATABASE_URL=postgres://postgres:postgres@localhost:5432/board npm test
 ```
 
-Without `MAIL_API_URL`, mail goes to the log, invite links included.
+Without `MAILPIT_URL`, mail goes to the log, invite links included.
 
 ## Try it
 
@@ -22,11 +22,11 @@ Without `MAIL_API_URL`, mail goes to the log, invite links included.
 | Part | Where | With |
 |---|---|---|
 | Tables, read rules, and every change to a board | `src/shared/schema.ts`, used by the server and the browser | `@bolide/data` |
-| Accounts: sign-up, sign-in, sign-out; five failed sign-ins lock an email for 15 minutes | `src/server/accounts.ts` | `@bolide/auth`, an atomic counter in Postgres |
-| Sessions in Postgres, so restarts and several instances keep them | `src/server/sessions.ts` | `@bolide/auth`'s `SessionStore` |
-| Invites by mail: a one-time token, only its hash stored; 20 a day per sender | `src/server/invites.ts` | `@bolide/mail`, `@bolide/queue` |
+| Accounts: sign-up, sign-in, sign-out; five failed sign-ins lock an email for 15 minutes | `src/server/accounts.ts` | `@bolide/auth`, `Cache.increment` (`@bolide/cache` on Postgres) |
+| Sessions in Postgres, so restarts and several instances keep them | `src/app.ts` | `postgresSessionStore` from `@bolide/auth` |
+| Invites by mail: a one-time token, only its hash stored; 20 a day per sender | `src/server/invites.ts` | `@bolide/mail`, `@bolide/queue`, `rateLimit` from `@bolide/cache` |
 | Files on cards: upload, download for members only, removed with their card | `src/server/files.ts`, `src/server/deletes.ts` | `@bolide/storage`, `onServer` |
-| The morning digest, in each person's language; a retry skips who was already mailed | `src/server/jobs.ts`, `src/server/i18n.ts` | `@bolide/queue` (cron), `@bolide/i18n` |
+| The morning digest, in each person's language; one mail job per person and day, so a retry mails no one twice | `src/server/jobs.ts`, `src/server/i18n.ts` | `@bolide/queue` (cron), `@bolide/i18n` |
 | The app: modules, health routes, OpenAPI at `/openapi.json` | `src/app.ts`, `src/server.ts` | `@bolide/core`, `@bolide/vite` |
 | The UI | `src/client/` | React, `@bolide/react`, `@bolide/client` |
 
@@ -34,8 +34,8 @@ Some choices worth a look:
 
 - **Board edits are mutators, the rest are routes.** Moving a card, renaming a lane or adding a comment runs in the browser at once and again on the server, which checks membership. Sign-up, invites and uploads need secrets, mail or files, so they are plain routes; the rows they write still reach every browser through the shapes, like any other change.
 - **Read rules follow memberships.** Every shape is `{ boardId: { in: query(members, 'boardId', { userId }) } }`, so joining a board (accepting an invite) or being removed from it reloads the user's shapes, and the board appears or goes. `people` reads two levels deep: the users who share a board with me, with their names and emails only.
-- **Deletes cascade in the database.** Deleting a board, lane or card deletes the row; Postgres removes what hangs off it, and the sync stream carries each removed row to the browsers. The files of deleted attachments are removed a minute later by a job, which leaves them alone if the deletion rolled back.
-- **Positions are numbers.** A card dropped between two others gets the midpoint of their positions, so a move writes one row.
+- **Deletes cascade.** Deleting a board, lane or card deletes the row; Postgres removes what hangs off it, and the browser does the same at once from the `onDelete` of the tables' references. The server lists the attachments that go with it (`tx.find`) and enqueues a job in the same transaction to remove their files, so nothing runs if the delete rolls back.
+- **Positions are numbers.** A card dropped between two others gets the midpoint of their positions (`between` from `@bolide/data`), so a move writes one row.
 
 ## Production
 
@@ -49,7 +49,7 @@ The image applies migrations at start, keeps uploads in `/data/uploads` (a volum
 |---|---|
 | `DATABASE_URL` | Postgres, with `wal_level=logical` for `replicationSync` (a trigger is used otherwise) |
 | `APP_URL` | The public address, for links in mail |
-| `MAIL_API_URL`, `MAIL_FROM` | Mailpit's send API here; for a real provider, change the body in `src/server.ts` (`httpTransport`) |
+| `MAILPIT_URL`, `MAIL_FROM` | Mailpit here; for a real provider, use its transport in `src/server.ts` (`resendTransport`, `postmarkTransport`, `sendgridTransport`) |
 | `UPLOAD_DIR` | Where files go. For several instances, use `s3Storage` from `@bolide/storage` instead |
 | `REPLICATION_SLOT` | One per running instance (see the [deployment guide](https://github.com/dispbd/bolide/blob/main/docs/guide/deployment.md)) |
 

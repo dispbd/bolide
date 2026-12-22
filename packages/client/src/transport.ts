@@ -14,11 +14,24 @@ export interface SyncSink {
   upToDate(): void
   /** The server asked to start over: drop the rows; a full set follows. */
   reset(): void
+  /**
+   * The rows loaded so far were read in this Postgres snapshot: every transaction it shows is in them. Lets a
+   * mutation be confirmed when its changes come in a load (after a must-refetch) instead of with their txid.
+   */
+  snapshot?(snapshot: SyncSnapshot): void
   error(e: unknown): void
   /** Where the stream is, after a batch that ended up to date: saved with the rows to resume after a reload. */
   position?(position: SyncPosition): void
   /** A request failed and is being retried: the server can't be reached right now. */
   offline?(): void
+}
+
+/** A Postgres snapshot, as `pg_current_snapshot()` gives it: transaction ids as decimal strings. */
+export interface SyncSnapshot {
+  xmin: string
+  xmax: string
+  /** Transactions still in progress when it was taken. */
+  xip: readonly string[]
 }
 
 /** A point in a shape's stream to resume from (Electric's offset and handle). */

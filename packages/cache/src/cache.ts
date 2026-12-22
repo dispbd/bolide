@@ -20,6 +20,11 @@ export interface Cache {
    * An `undefined` result is returned but not cached.
    */
   wrap<T>(key: string, load: () => T | Promise<T>, options?: CacheSetOptions): Promise<T>
+  /**
+   * Adds 1 to a count and returns it: the first call starts it, and it lives for `ttl` from then (a fixed
+   * window). Atomic in every bundled store, so concurrent requests can't slip past a limit.
+   */
+  increment(key: string, options: { ttl: Duration }): Promise<number>
   /** The same cache with `prefix:` before every key. */
   namespace(prefix: string): Cache
 }
@@ -56,6 +61,10 @@ export function createCache(driver: CacheDriver, options: CacheOptions = {}): Ca
       },
       async delete(key) {
         await driver.delete(full(key))
+      },
+      async increment(key, o) {
+        if (!driver.increment) throw new BolideError('cache.increment: this cache store has no increment(). memoryStore, redisStore and postgresStore have one.')
+        return driver.increment(full(key), toMs(o.ttl, 'cache.increment ttl'))
       },
       wrap<T>(key: string, load: () => T | Promise<T>, o?: CacheSetOptions) {
         const k = full(key)

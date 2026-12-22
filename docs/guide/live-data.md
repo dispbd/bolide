@@ -103,15 +103,14 @@ The tables come from migrations: plain SQL files in `migrations/`, applied in or
 
 ```tsx
 // src/client/main.tsx
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { indexedDbStorage } from '@bolide/client/idb'
 import { BolideProvider, useClientStatus, useMutation, useShape } from '@bolide/react'
 import { useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 
 const client = createClient({
-  transport: electricTransport(), // shapes come from the app's /api/data/shape/:name
+  transport: bolideTransport(), // shapes from the app's /api/data/shape/:name, changes for all of them over one /api/data/live
   mutators,
   userId: () => currentUserId, // for the optimistic runs; the server uses its own session
   storage: indexedDbStorage(), // see the offline page

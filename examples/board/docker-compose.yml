@@ -1,4 +1,4 @@
-# Development: `docker compose up -d postgres mailpit`, then `MAIL_API_URL=http://localhost:8025/api/v1/send npm run dev`.
+# Development: `docker compose up -d postgres mailpit`, then `MAILPIT_URL=http://localhost:8025 npm run dev`.
 # Production-like, everything together: `docker compose up --build`, then http://localhost:3000 (mail at http://localhost:8025).
 services:
   postgres:
@@ -27,7 +27,7 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/board
-      MAIL_API_URL: http://mailpit:8025/api/v1/send
+      MAILPIT_URL: http://mailpit:8025
       APP_URL: http://localhost:3000
     ports:
       - 3000:3000

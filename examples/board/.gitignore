@@ -1,3 +1,4 @@
 node_modules
 dist
 .uploads
+e2e/results/

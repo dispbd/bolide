@@ -43,7 +43,7 @@ const inBrowser = () => typeof window !== 'undefined'
  *
  * ```ts
  * // src/lib/db.ts
- * export const db = bolide(createClient({ transport: electricTransport(), mutators }))
+ * export const db = bolide(createClient({ transport: bolideTransport(), mutators }))
  * ```
  */
 export function bolide(client: Client): Bolide {

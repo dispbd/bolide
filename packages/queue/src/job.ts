@@ -1,3 +1,4 @@
+import type { EnqueueArgs } from './queue.ts'
 import { BolideError, toMs, type Deps, type Duration, type Infer, type Logger, type Resolved, type StandardSchemaV1 } from '@bolide/core'
 
 export interface JobContext {
@@ -10,6 +11,8 @@ export interface JobContext {
   signal: AbortSignal
   /** The app logger with the job name, message id and attempt. */
   log: Logger
+  /** Enqueues another job (a job can't inject `Queue`, which depends on the jobs). */
+  enqueue<J extends AnyJob>(job: J, ...args: EnqueueArgs<J>): Promise<string | undefined>
 }
 
 export interface Job<S extends StandardSchemaV1 | undefined = any, D extends Deps = any> {

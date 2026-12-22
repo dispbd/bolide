@@ -10,3 +10,4 @@ Estimates assume one developer working evenings.
 | 3. Data layer and optimistic UI | 2–3 months | Shared schema and mutator format, typed client, Electric adapter (Zero skipped, see phase-3 progress), mutation queue with rollback, React and Vue adapters. |
 | 4. Own sync engine (optional) | 2–4 months | Own CDC transport for Postgres, read permissions for live queries, offline mode. |
 | 5. Ecosystem | ongoing | Docs, starters, Svelte/Solid adapters, Vite plugin, deployment recipes. |
+| 6. Ready for real apps | 1–2 months | What examples/board showed real apps need: data and effects fixes, accounts (sessions, rate limits, email flows, OAuth), a testing package; then the first npm release and a docs site. See [phase-6/plan.md](phase-6/plan.md). |

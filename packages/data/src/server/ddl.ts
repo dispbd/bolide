@@ -22,7 +22,7 @@ function columnSql(table: AnyTable, key: string): string {
   if (def.values) parts.push(`check (${quote(def.sqlName)} in (${def.values.map((v) => literal(def, v)).join(', ')}))`)
   if (def.references) {
     const target = def.references()
-    parts.push(`references ${quote(target.name)} (${quote(target.columns[target.primaryKey]!.sqlName)})`)
+    parts.push(`references ${quote(target.name)} (${quote(target.columns[target.primaryKey]!.sqlName)})${def.onDelete ? ` on delete ${def.onDelete}` : ''}`)
   }
   return parts.join(' ')
 }

@@ -45,6 +45,10 @@ Jobs run at least once: a message is leased while it runs, and if the process di
 
 `queue.enqueue(job, payload, { delay, runAt, key })` returns the message id. A `key` makes it idempotent: the same key again returns `undefined` and adds nothing while the first message is kept (`keepDone`, default 1 day after it finishes).
 
+`{ tx }` ties the job to a database transaction, such as a server mutator's `transaction` from `@bolide/data`: the job exists only if the transaction commits. `postgresQueue` stores it in that transaction (its table must be in the same database); other drivers store it after the commit, and `enqueue` then returns `undefined`. The payload is checked at once either way, so a bad payload fails the change that asked for it.
+
+A job enqueues other jobs with `ctx.enqueue(job, payload, options)`. It can't inject `Queue`, which depends on the jobs.
+
 ## Schedules
 
 `defineSchedule({ cron, job, payload, name })` enqueues the job at each matching minute, in UTC. The parser takes five fields with `*`, ranges, lists, steps, month and day names, and `@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`. Every instance can run the scheduler: each slot is enqueued with a key, so it runs once.
@@ -63,6 +67,8 @@ Jobs run at least once: a message is leased while it runs, and if the process di
 |---|---|
 | `memoryQueue()` (default) | One process, tests. `messages()` lists every message with status, attempts and error. |
 | `postgresQueue(sql, { table })` | Durable and shared by many workers (`FOR UPDATE SKIP LOCKED`). Takes a postgres.js client (anything with `unsafe(query, params)`); creates its table (`bolide_jobs`) on start. |
+
+Other stores implement `QueueDriver`: `push`, `reserve`, `complete`, `retry`, `fail`, and optionally `setup`, `prune`, and `pushIn(sql, message)` to store a message in the app's own transaction.
 
 ## Testing
 

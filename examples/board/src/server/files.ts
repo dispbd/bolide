@@ -55,15 +55,14 @@ export const download = defineRoute({
 })
 
 /**
- * Removes the stored files of deleted attachments. It is enqueued, with a delay, by the mutators that delete
- * attachments (deletes.ts), and checks that each row is really gone: if the mutation was rolled back, the file stays.
+ * Removes the stored files of deleted attachments. The mutators that delete attachments (deletes.ts) enqueue it in
+ * their transaction, so it only runs once the rows are gone.
  */
 export const DeleteFiles = defineJob({
   name: 'files.delete',
   schema: v.object({ ids: v.array(uuid) }),
-  inject: { sql: Db, storage: Storage },
-  handler: async ({ ids }, { sql, storage }) => {
-    const kept = new Set((await sql<{ id: string }[]>`select id from attachments where id = any(${ids})`).map((r) => r.id))
-    for (const id of ids) if (!kept.has(id)) await storage.delete(fileKey(id))
+  inject: { storage: Storage },
+  handler: async ({ ids }, { storage }) => {
+    for (const id of ids) await storage.delete(fileKey(id))
   },
 })

@@ -1,8 +1,8 @@
 import { authenticated, CurrentSession, hashPassword, verifyPassword } from '@bolide/auth'
+import { Cache } from '@bolide/cache'
 import { defineRoute, defineService, HttpError } from '@bolide/core'
 import * as v from 'valibot'
 import { Db } from './db.ts'
-import { countUse, resetUses } from './limits.ts'
 import { T } from './i18n.ts'
 
 export interface User {
@@ -64,8 +64,8 @@ export const signUp = defineRoute({
 
 /**
  * Five failed sign-ins for an email lock it for 15 minutes. Each attempt is counted before the password is checked,
- * in one statement, so parallel guesses are counted too; a success clears the count. In Postgres, so every
- * instance shares it.
+ * with one atomic increment, so parallel guesses are counted too; a success clears the count. The cache is in
+ * Postgres (app.ts), so every instance shares it. Not `rateLimit`: that counts every request, and needs no body.
  */
 const MAX_ATTEMPTS = 5
 const dummyHash = hashPassword(crypto.randomUUID())
@@ -76,16 +76,16 @@ export const logIn = defineRoute({
   summary: 'Sign in',
   body: v.object({ email, password: v.string() }),
   response: UserBody,
-  inject: { users: Users, session: CurrentSession, sql: Db },
-  handler: async ({ body }, { users, session, sql }) => {
+  inject: { users: Users, session: CurrentSession, cache: Cache },
+  handler: async ({ body }, { users, session, cache }) => {
     const key = `login:${body.email}`
-    const count = await countUse(sql, key, '15 minutes')
+    const count = await cache.increment(key, { ttl: '15m' })
     if (count > MAX_ATTEMPTS) throw new HttpError(429, 'too many wrong passwords; try again in 15 minutes')
     const user = await users.byEmail(body.email)
     // Hash anyway when there is no such user, so the answer takes as long either way.
     const ok = await verifyPassword(body.password, user?.passwordHash ?? (await dummyHash))
     if (!user || !ok) throw new HttpError(401, 'wrong email or password')
-    await resetUses(sql, key)
+    await cache.delete(key)
     await session.login(user.id)
     return publicUser(user)
   },

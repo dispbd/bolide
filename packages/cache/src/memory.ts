@@ -39,6 +39,15 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
     async delete(key) {
       entries.delete(key)
     },
+    async increment(key, ttl) {
+      const e = entries.get(key)
+      const live = e && e.expires > now() ? e : undefined
+      const count = (live ? Number(live.value) || 0 : 0) + 1
+      entries.delete(key)
+      entries.set(key, { value: String(count), expires: live ? live.expires : now() + ttl })
+      while (entries.size > max) entries.delete(entries.keys().next().value!)
+      return count
+    },
     clear() {
       entries.clear()
     },

@@ -98,8 +98,10 @@ for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['sh
       let answer = await bob.poll(true)
       const joined = () => bob.titles().includes('ann list')
       while (answer === 'up-to-date' && !joined() && Date.now() - t0 < 600) answer = await bob.poll(true)
-      if (reloads) assert.equal(answer, 'must-refetch')
-      else assert.deepEqual(bob.titles(), ['ann list', 'ann list 2', 'bob list', 'bob list 2'], 'the rows of the list bob joined')
+      if (reloads) {
+        assert.equal(answer, 'must-refetch')
+        assert.equal(bob.reasons.at(-1), 'rule', 'the response says why')
+      } else assert.deepEqual(bob.titles(), ['ann list', 'ann list 2', 'bob list', 'bob list 2'], 'the rows of the list bob joined')
       assert.ok(Date.now() - t0 < 600, 'woken by the change, not the timeout')
     })
   })

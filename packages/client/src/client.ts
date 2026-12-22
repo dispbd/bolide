@@ -170,6 +170,8 @@ export function createClient(options: ClientOptions) {
   const seenTxids = new Map<string, Set<ShapeState>>()
   /** Mutations waiting for their txid: each checks again after every txid, snapshot or stopped stream. */
   const txidWaiters = new Set<() => void>()
+  /** Txids that a mutation is waiting on: kept when `seenTxids` is trimmed, or it would wait out the timeout. */
+  const waitedTxids = new Set<string>()
   const recheckWaiters = () => {
     for (const check of [...txidWaiters]) check()
   }
@@ -225,7 +227,9 @@ export function createClient(options: ClientOptions) {
   /**
    * A MutatorTx over a working copy of the view; its writes are recorded as ops. In a `replay` (a rebase over new
    * synced rows) an insert may find its row already there: one shape has brought it before the others brought the
-   * rest of the transaction, so the insert writes over it instead of failing the whole run.
+   * rest of the transaction, so the insert writes over it instead of failing the whole run. The cost: a real clash
+   * of keys (someone else made the same key) shows the local row until the server rejects the mutation, and values
+   * the client filled in (defaults such as `now()`) show over the server's until it is confirmed.
    */
   function localTx(v: Map<string, Rows>, ops: Op[], replay = false): MutatorTx {
     const invalid = (issues: { message: string }[]) => {
@@ -391,7 +395,7 @@ export function createClient(options: ClientOptions) {
       else seenTxids.set(t, new Set([s]))
     }
     // Only txids whose mutation hasn't been confirmed yet matter; keep the newest few.
-    if (seenTxids.size > 1000) for (const t of seenTxids.keys()) if (seenTxids.delete(t) && seenTxids.size <= 500) break
+    if (seenTxids.size > 1000) for (const t of seenTxids.keys()) if (!waitedTxids.has(t) && seenTxids.delete(t) && seenTxids.size <= 500) break
     if (txids.length) recheckWaiters()
     void rebuild()
   }
@@ -687,7 +691,8 @@ export function createClient(options: ClientOptions) {
   /**
    * The streaming shapes that show a row this mutation wrote: the shapes it already was in (an update or delete
    * reaches them), and the shapes whose rule takes the new row. Each must bring the change before the optimistic
-   * copy goes, or the row would vanish from that shape for a moment.
+   * copy goes, or the row would vanish from that shape for a moment. Taken when the server answers: a shape that
+   * starts streaming later isn't waited for (its first load usually shows the change anyway).
    */
   function shapesShowing(p: PendingMutation): ShapeState[] {
     const out: ShapeState[] = []
@@ -700,7 +705,8 @@ export function createClient(options: ClientOptions) {
       if (!ops.length) continue
       const rule = s.shape.where({ userId: userId() })
       // `matches` lets any `in: query(...)` through, which would make this shape wait for rows the server never
-      // sends it; decide those from the local rows (pending writes included) instead.
+      // sends it; decide those from the local rows (pending writes included) instead. When the other table isn't
+      // synced here, the shape isn't waited for: the safe side, at worst a brief flicker instead of a long wait.
       const where = rule === false ? false : resolveQueries(v, table, rule)
       if (ops.some((op) => s.rows.has(op.key) || (op.type === 'put' && where !== false && matches(table, op.row, where)))) out.push(s)
     }
@@ -713,6 +719,7 @@ export function createClient(options: ClientOptions) {
       const showing = shapesShowing(p)
       // A shape that stopped streaming has nothing more to bring.
       const waiting = () => showing.some((s) => s.stop && !hasTxid(s, id))
+      waitedTxids.add(id)
       if (waiting())
         await new Promise<void>((resolve) => {
           const timer = setTimeout(done, confirmTimeout)
@@ -726,6 +733,7 @@ export function createClient(options: ClientOptions) {
           }
           txidWaiters.add(check)
         })
+      waitedTxids.delete(id)
       seenTxids.delete(id)
     }
     if (closed) return // close() already rejected it

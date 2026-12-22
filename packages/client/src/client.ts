@@ -481,10 +481,8 @@ export function createClient(options: ClientOptions) {
           },
           upToDate: () => {
             setStatus({ online: true })
-            if (state.reloading) {
-              finishReload(state)
-              void rebuild()
-            }
+            // finishReload rebuilds through seen().
+            if (state.reloading) finishReload(state)
             if (state.status === 'ready') return
             // After the rebuild that applySync queued, so `await ready` sees the first rows.
             void rebuild().then(() => {
@@ -495,11 +493,13 @@ export function createClient(options: ClientOptions) {
             })
           },
           snapshot: (snapshot) => {
-            // The snapshot ends a load's rows: swap them in before it can confirm anything.
+            // The snapshot ends a load's rows: swap them in before it can confirm anything. A reload's swap queues
+            // a rebuild that runs after this handler, so it already sees the snapshot.
+            const reloaded = state.reloading !== undefined
             finishReload(state)
             snapshots.set(state, snapshot)
             recheckWaiters()
-            void rebuild()
+            if (!reloaded) void rebuild()
           },
           reset: () => {
             snapshots.delete(state)

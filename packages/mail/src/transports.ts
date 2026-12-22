@@ -77,8 +77,8 @@ export interface HttpTransportOptions {
   headers?: Record<string, string>
   /** Builds the provider's JSON body from the message. */
   body: (mail: OutgoingMail) => unknown
-  /** Reads the message id from the provider's JSON answer. */
-  id?: (response: unknown) => string | undefined
+  /** Reads the message id from the provider's JSON answer (or its headers). */
+  id?: (json: unknown, response: Response) => string | undefined
   /** Default 10s. */
   timeout?: number
 }
@@ -89,12 +89,13 @@ export interface HttpTransportOptions {
  */
 export function httpTransport(options: HttpTransportOptions): MailTransport {
   return {
-    async send(mail) {
+    async send(mail, sendOptions) {
+      const timeout = AbortSignal.timeout(options.timeout ?? 10_000)
       const res = await fetch(options.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...options.headers },
         body: JSON.stringify(options.body(mail)),
-        signal: AbortSignal.timeout(options.timeout ?? 10_000),
+        signal: sendOptions?.signal ? AbortSignal.any([timeout, sendOptions.signal]) : timeout,
       })
       const text = await res.text()
       if (!res.ok) throw new BolideError(`mail provider answered ${res.status}: ${text.slice(0, 300)}`)
@@ -104,7 +105,7 @@ export function httpTransport(options: HttpTransportOptions): MailTransport {
       } catch {
         json = undefined
       }
-      return { id: options.id?.(json) }
+      return { id: options.id?.(json, res) }
     },
   }
 }

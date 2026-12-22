@@ -1,4 +1,5 @@
 import { authenticated, CurrentSession } from '@bolide/auth'
+import { rateLimit } from '@bolide/cache'
 import { defineRoute, HttpError } from '@bolide/core'
 import { SendMail } from '@bolide/mail/queue'
 import { Queue } from '@bolide/queue'
@@ -7,7 +8,6 @@ import * as v from 'valibot'
 import { membership } from '../shared/schema.ts'
 import { Users } from './accounts.ts'
 import { Db, Settings } from './db.ts'
-import { countUse } from './limits.ts'
 import { T } from './i18n.ts'
 
 const DAYS = 7
@@ -15,13 +15,15 @@ const INVITES_PER_DAY = 20
 /** Tokens are 256 random bits; the database keeps their SHA-256, so a leaked table can't be used to join boards. */
 const hash = (token: string) => createHash('sha256').update(token).digest('base64url')
 const uuid = v.pipe(v.string(), v.uuid())
+/** Invites send mail to any address with the board's and the sender's names in it, so they are limited per sender. */
+const invitesPerDay = rateLimit({ name: 'invites', limit: INVITES_PER_DAY, window: '1d', inject: { session: CurrentSession }, key: (_c, { session }) => session.userId })
 const token = v.object({ token: v.pipe(v.string(), v.regex(/^[\w-]{43}$/, 'not an invite link')) })
 
 export const invite = defineRoute({
   method: 'POST',
   path: '/api/boards/:boardId/invites',
   summary: 'Invite someone to a board by email',
-  use: [authenticated],
+  use: [authenticated, invitesPerDay],
   params: v.object({ boardId: uuid }),
   body: v.object({ email: v.pipe(v.string(), v.trim(), v.toLowerCase(), v.email('that is not an email address'), v.maxLength(200)) }),
   response: v.object({ id: v.string() }),
@@ -33,10 +35,6 @@ export const invite = defineRoute({
     if (!board) throw new HttpError(404, 'no such board')
     const [already] = await sql`select 1 from members m join users u on u.id = m.user_id where m.board_id = ${params.boardId} and u.email = ${body.email}`
     if (already) throw new HttpError(409, 'they are already on this board')
-    // Invites send mail to any address with the board's and the sender's names in it, so they are limited.
-    // Counted per mail sent, whatever happens to the invite after, in one upsert, so parallel requests count too.
-    const sent = await countUse(sql, `invites:${userId}`, '1 day')
-    if (sent > INVITES_PER_DAY) throw new HttpError(429, `at most ${INVITES_PER_DAY} invites a day`)
     const inviter = (await users.find(userId))!
     const secret = randomBytes(32).toString('base64url')
     const id = crypto.randomUUID()

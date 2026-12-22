@@ -1,4 +1,5 @@
-import { authModule, Sessions } from '@bolide/auth'
+import { authModule, postgresSessionStore, Sessions } from '@bolide/auth'
+import { cacheModule, postgresStore } from '@bolide/cache'
 import { bind, createApp, defineModule, type AppOptions } from '@bolide/core'
 import { dataModule, postgresSync, replicationSync, type SyncSource } from '@bolide/data/server'
 import { consoleTransport, mailModule, type MailTransport } from '@bolide/mail'
@@ -13,8 +14,7 @@ import { serverMutators } from './server/deletes.ts'
 import { DeleteFiles, download, upload } from './server/files.ts'
 import { i18nModule } from './server/i18n.ts'
 import { acceptInvite, invite, showInvite } from './server/invites.ts'
-import { Digest, schedules, sessionSweep } from './server/jobs.ts'
-import { postgresSessionStore } from './server/sessions.ts'
+import { Digest, schedules } from './server/jobs.ts'
 
 export interface BoardOptions {
   /** A postgres.js client. */
@@ -37,8 +37,6 @@ export interface BoardOptions {
 
 /** Builds the app; src/server.ts picks the production drivers, tests pass their own. */
 export function buildApp(o: BoardOptions, options: Partial<AppOptions> = {}) {
-  const sessions = postgresSessionStore(o.sql)
-  const sweep = sessionSweep(sessions)
   // The database, settings and users, for every module and for the jobs.
   const CoreModule = defineModule({ name: 'core', global: true, providers: [bind(Db, { useValue: o.sql }), Settings, Users, UserId], exports: [Db, Settings, Users, UserId] })
   const replaced = new Set<unknown>([deleteBoard, deleteLane, deleteCard, deleteAttachment])
@@ -46,10 +44,13 @@ export function buildApp(o: BoardOptions, options: Partial<AppOptions> = {}) {
   return createApp({
     modules: [
       CoreModule,
-      authModule({ store: sessions }),
+      // Sessions and the sign-in and invite limits live in Postgres, so they survive restarts and every instance
+      // shares them. Both tables are created at boot or on first use.
+      authModule({ store: postgresSessionStore(o.sql, { table: 'sessions' }) }),
+      cacheModule({ store: postgresStore(o.sql) }),
       storageModule({ driver: o.storage ?? memoryStorage() }),
       mailModule({ transport: o.mail ?? consoleTransport(), from: o.mailFrom ?? 'Board <noreply@board.example>' }),
-      queueModule({ jobs: [SendMail, DeleteFiles, Digest, sweep], schedules: schedules(sweep), driver: o.queue ?? memoryQueue() }),
+      queueModule({ jobs: [SendMail, DeleteFiles, Digest], schedules, driver: o.queue ?? memoryQueue() }),
       i18nModule,
       defineModule({ name: 'api', routes: [signUp, logIn, logOut, me, invite, showInvite, acceptInvite, upload, download] }),
       dataModule({

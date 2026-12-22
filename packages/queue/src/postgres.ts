@@ -1,5 +1,5 @@
 import { BolideError } from '@bolide/core'
-import type { QueueDriver } from './driver.ts'
+import type { NewMessage, QueueDriver } from './driver.ts'
 
 /** The one method the driver needs. postgres.js clients have it (`sql.unsafe`); wrap other clients to match. */
 export interface SqlClient {
@@ -15,6 +15,15 @@ export function postgresQueue(sql: SqlClient, options: { table?: string } = {}):
   const table = options.table ?? 'bolide_jobs'
   if (!/^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/.test(table)) throw new BolideError(`postgresQueue table must be a plain identifier like "bolide_jobs", got "${table}".`)
   const index = table.replace('.', '_')
+  // text::jsonb: the payload is already JSON; a bare ::jsonb param would be encoded a second time.
+  const insert = async (client: SqlClient, m: NewMessage) => {
+    const rows = await client.unsafe(
+      `insert into ${table} (job, payload, max_attempts, run_at, key) values ($1, $2::text::jsonb, $3, $4, $5)
+         on conflict (key) where key is not null do nothing returning id`,
+      [m.job, m.payload, m.maxAttempts, m.runAt.toISOString(), m.key ?? null],
+    )
+    return rows[0] ? String(rows[0].id) : undefined
+  }
   return {
     async setup() {
       await sql.unsafe(`
@@ -35,15 +44,8 @@ export function postgresQueue(sql: SqlClient, options: { table?: string } = {}):
       await sql.unsafe(`create unique index if not exists ${index}_key on ${table} (key) where key is not null`)
       await sql.unsafe(`create index if not exists ${index}_due on ${table} (run_at) where status in ('pending', 'running')`)
     },
-    async push(m) {
-      // text::jsonb: the payload is already JSON; a bare ::jsonb param would be encoded a second time.
-      const rows = await sql.unsafe(
-        `insert into ${table} (job, payload, max_attempts, run_at, key) values ($1, $2::text::jsonb, $3, $4, $5)
-         on conflict (key) where key is not null do nothing returning id`,
-        [m.job, m.payload, m.maxAttempts, m.runAt.toISOString(), m.key ?? null],
-      )
-      return rows[0] ? String(rows[0].id) : undefined
-    },
+    push: (m) => insert(sql, m),
+    pushIn: (tx, m) => insert(tx, m),
     async reserve(jobs, lease) {
       const rows = await sql.unsafe(
         `update ${table} set status = 'running', attempts = attempts + 1, locked_until = now() + $2 * interval '1 millisecond'

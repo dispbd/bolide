@@ -40,7 +40,7 @@ export const SendMail = defineJob({
   inject: { mailer: Mailer },
   retries: 5,
   backoff: (attempt) => Math.min(30_000 * 2 ** (attempt - 1), 3_600_000),
-  handler: async (mail, { mailer }) => {
-    await mailer.send(mail)
+  handler: async (mail, { mailer }, { signal }) => {
+    await mailer.send(mail, { signal })
   },
 })

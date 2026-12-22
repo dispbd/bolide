@@ -4,12 +4,11 @@ Solid primitives for [`@bolide/client`](../client/README.md): live rows from sha
 
 ```tsx
 // src/db.ts
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { bolide } from '@bolide/solid'
 import { create, toggle } from './shared/schema'
 
-export const { createShape, createMutation, createClientStatus } = bolide(createClient({ transport: electricTransport(), mutators: [create, toggle] }))
+export const { createShape, createMutation, createClientStatus } = bolide(createClient({ transport: bolideTransport(), mutators: [create, toggle] }))
 ```
 
 ```tsx

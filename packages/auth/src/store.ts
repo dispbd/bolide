@@ -9,6 +9,8 @@ export interface SessionStore {
   /** `ttl` in milliseconds. */
   set(key: string, value: string, ttl?: number): Promise<void>
   delete(key: string): Promise<void>
+  /** Creates tables and the like; `authModule` calls it at boot. */
+  setup?(): Promise<void>
 }
 
 export interface MemorySessionStore extends SessionStore {

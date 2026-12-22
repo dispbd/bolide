@@ -2,3 +2,5 @@ export { Cache, cacheModule, createCache, type CacheModuleOptions, type CacheOpt
 export { CacheDriver } from './driver.ts'
 export { memoryStore, type MemoryStore, type MemoryStoreOptions } from './memory.ts'
 export { redisStore, type RedisLike } from './redis.ts'
+export { postgresStore, type SqlClient } from './postgres.ts'
+export { rateLimit, type RateLimitOptions } from './rate-limit.ts'

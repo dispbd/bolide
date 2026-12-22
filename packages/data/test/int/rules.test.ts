@@ -54,6 +54,10 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
     test('joining and leaving a list shows and hides its todos; other changes cost nothing', async () => {
       await sql.unsafe(`insert into members values (1, 1, 'ann'), (2, 2, 'bob')`)
       await sql.unsafe(`insert into todos values (1, 1, 'ann list'), (2, 2, 'bob list')`)
+      // A first load starts at what the source has read so far. If ann's membership is still on its way from the
+      // WAL, it arrives after that offset and counts as a change to her rule: one more load (documented as
+      // harmless), which would fail the "no reload" check below on a slow runner.
+      await later()
       const ann = follower(() => sync, shared, 'ann')
       await ann.catchUp()
       assert.deepEqual(ann.titles(), ['ann list'])
@@ -85,7 +89,11 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
       await bob.catchUp()
       const t0 = Date.now()
       setTimeout(() => void sql.unsafe(`insert into members values (10, 1, 'bob')`).then(), 50)
-      assert.equal(await bob.poll(true), 'must-refetch')
+      // A live request may answer "still up to date" early (a wake-up meant for an earlier change); ask again.
+      let answer = await bob.poll(true)
+      while (answer === 'up-to-date' && Date.now() - t0 < 600) answer = await bob.poll(true)
+      assert.equal(answer, 'must-refetch')
+      assert.equal(bob.reasons.at(-1), 'rule', 'the response says why')
       assert.ok(Date.now() - t0 < 600, 'woken by the change, not the timeout')
     })
   })

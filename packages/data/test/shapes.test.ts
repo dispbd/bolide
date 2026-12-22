@@ -1,4 +1,5 @@
 import { describe, test } from 'node:test'
+import { z } from 'zod'
 import assert from 'node:assert/strict'
 import { createApp, createLogger, defineModule, defineService } from '@bolide/core'
 import { defineShape, defineTable, query, t, type ShapeRow } from '../src/index.ts'
@@ -113,6 +114,82 @@ describe('shapes', () => {
       { table: 'todos', columns: ['id', 'title', 'done', 'owner_id', 'priority', 'meta'], where: { sql: '"owner_id" = $1', params: ['u1'] } },
       { table: 'users', columns: ['id', 'email'], where: { sql: '', params: [] } },
     ])
+    await app.close()
+  })
+
+  test('a shape with params checks them and gives them to the rule', async () => {
+    const seen: string[][] = []
+    const sync = { fetchShape: async (r: { where: { params: string[] } }) => (seen.push(r.where.params), Response.json([])) }
+    const byTitle = defineShape('todos.titled', todos, {
+      params: z.object({ title: z.string().min(1), done: z.boolean().default(false) }),
+      where: ({ userId, params }) => (userId ? { ownerId: userId, title: params.title, done: params.done } : false),
+    })
+    const sql: SqlClient = { unsafe: async () => [], begin: (fn) => fn(sql) }
+    const CurrentUser = defineService({ name: 'CurrentUser', scope: 'request', factory: () => 'u1' })
+    const app = await createApp({
+      modules: [
+        defineModule({ name: 'auth', global: true, providers: [CurrentUser], exports: [CurrentUser] }),
+        dataModule({ sql, tables: [todos], mutators: [], shapes: [byTitle, mine], sync: sync as never, userId: CurrentUser }),
+      ],
+      logger: createLogger({ write: () => {} }),
+    })
+    const get = (path: string) => app.fetch(new Request(`http://x/api/data/shape/${path}`))
+    const args = (v: unknown) => encodeURIComponent(JSON.stringify(v))
+    assert.equal((await get(`todos.titled?offset=-1&args=${args({ title: 'milk' })}`)).status, 200)
+    const bad = await get(`todos.titled?offset=-1&args=${args({ title: '' })}`)
+    assert.equal(bad.status, 400)
+    assert.equal(((await bad.json()) as { error: string }).error, 'invalid_params')
+    assert.equal((await get('todos.titled?offset=-1')).status, 400, 'params are required')
+    assert.equal((await get('todos.titled?offset=-1&args=%7Bnope')).status, 400)
+    assert.equal((await get(`todos.mine?offset=-1&args=${args({})}`)).status, 400, 'a shape without params takes none')
+    assert.deepEqual(seen, [['u1', 'milk', 'false']])
+    await app.close()
+
+    // with(): the same params give the same shape, and the rule sees them in the browser too.
+    const a = byTitle.with({ title: 'milk' })
+    assert.equal(byTitle.with({ title: 'milk' }), a)
+    assert.notEqual(byTitle.with({ title: 'eggs' }), a)
+    assert.deepEqual(a.where({ userId: 'u1' }), { ownerId: 'u1', title: 'milk', done: false })
+    assert.deepEqual([a.args, a.of], [{ title: 'milk' }, byTitle])
+    assert.throws(() => byTitle.with({ title: '' }), /bad params/)
+  })
+
+  test('the live route waits on several shapes and answers when the first has a change', async () => {
+    // todos.mine has a change after 20 ms; users.public has none and waits until it is told to stop.
+    const stopped: string[] = []
+    const sync = {
+      fetchShape: ({ table, protocol, signal }: { table: string; protocol: URLSearchParams; signal: AbortSignal }) =>
+        new Promise<Response>((resolve) => {
+          let answered = false
+          const done = (body: unknown[]) => {
+            answered = true
+            resolve(Response.json(body, { headers: { 'electric-handle': `h-${table}`, 'electric-offset': `${protocol.get('offset')}+1` } }))
+          }
+          if (table === 'todos') setTimeout(() => done([{ key: '1', value: { id: '1' }, headers: { operation: 'insert' } }, { headers: { control: 'up-to-date' } }]), 20)
+          signal.addEventListener('abort', () => answered || (stopped.push(table), done([{ headers: { control: 'up-to-date' } }])))
+        }),
+    }
+    const sql: SqlClient = { unsafe: async () => [], begin: (fn) => fn(sql) }
+    const CurrentUser = defineService({ name: 'CurrentUser', scope: 'request', factory: () => 'u1' })
+    const app = await createApp({
+      modules: [
+        defineModule({ name: 'auth', global: true, providers: [CurrentUser], exports: [CurrentUser] }),
+        dataModule({ sql, tables: [todos, users], mutators: [], shapes: [mine, people], sync: sync as never, userId: CurrentUser }),
+      ],
+      logger: createLogger({ write: () => {} }),
+    })
+    const live = (body: unknown) => app.fetch(new Request('http://x/api/data/live', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+    const res = await live({ shapes: [{ name: 'users.public', query: 'offset=5&handle=a&live=true' }, { name: 'todos.mine', query: 'offset=7&handle=b&live=true' }] })
+    assert.equal(res.status, 200)
+    const [people_, todos_] = (await res.json()) as { status: number; headers: Record<string, string>; messages?: unknown[] }[]
+    assert.deepEqual(todos_, { status: 200, headers: { 'electric-handle': 'h-todos', 'electric-offset': '7+1' }, messages: [{ key: '1', value: { id: '1' }, headers: { operation: 'insert' } }, { headers: { control: 'up-to-date' } }] })
+    assert.deepEqual(people_!.messages, [{ headers: { control: 'up-to-date' } }])
+    assert.deepEqual(stopped, ['users'], 'the shape still waiting was stopped')
+    // An entry the server refuses answers at once, for itself, so the browser hears of it.
+    const [waiting, missing] = (await (await live({ shapes: [{ name: 'users.public', query: 'offset=5&live=true' }, { name: 'nope', query: '' }] })).json()) as { status: number }[]
+    assert.deepEqual([waiting!.status, missing!.status], [200, 404])
+    assert.equal((await live({ shapes: [] })).status, 400)
+    assert.equal((await live({ shapes: [{ name: 'todos.mine' }] })).status, 400)
     await app.close()
   })
 

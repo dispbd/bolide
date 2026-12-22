@@ -4,12 +4,11 @@ Svelte stores for [`@bolide/client`](../client/README.md): live rows from shapes
 
 ```ts
 // src/lib/db.ts
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { bolide } from '@bolide/svelte'
 import { create, toggle } from '../shared/schema'
 
-export const db = bolide(createClient({ transport: electricTransport(), mutators: [create, toggle] }))
+export const db = bolide(createClient({ transport: bolideTransport(), mutators: [create, toggle] }))
 ```
 
 ```svelte

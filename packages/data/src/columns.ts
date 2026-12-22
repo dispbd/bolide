@@ -25,6 +25,8 @@ export interface ColumnDef {
   readonly default?: { value: unknown } | { generated: GeneratedDefault }
   readonly values?: readonly string[]
   readonly references?: () => TableRef
+  /** What deleting the referenced row does: delete this row too, or set this column to null. Default: refuse. */
+  readonly onDelete?: 'cascade' | 'set null'
   /** The SQL name; set from the key by `defineTable` (camelCase becomes snake_case) unless given. */
   readonly sqlName?: string
   readonly check: (value: unknown) => string | undefined
@@ -50,9 +52,10 @@ export class Column<T, N extends boolean = false, O extends boolean = false, P e
   nullable(): Column<T, true, true, P> {
     return this.with({ nullable: true }) as never
   }
-  /** Inserts may leave the column out; it then gets `value`. */
-  default(value: T): Column<T, N, true, P> {
-    const why = this.def.check(value)
+  /** Inserts may leave the column out; it then gets `value` (which may be `null` on a nullable column). */
+  default(value: N extends true ? T | null : T): Column<T, N, true, P> {
+    if (value === null && !this.def.nullable) throw new TypeError('default null: the column is not nullable. Call .nullable() first.')
+    const why = value === null ? undefined : this.def.check(value)
     if (why) throw new TypeError(`default ${JSON.stringify(value)}: ${why}`)
     return this.with({ default: { value } }) as never
   }
@@ -76,9 +79,13 @@ export class Column<T, N extends boolean = false, O extends boolean = false, P e
     if (this.def.kind !== 'timestamp') throw new TypeError(`defaultNow() is for timestamp columns, not ${this.def.kind}.`)
     return this.with({ default: { generated: 'now' } }) as never
   }
-  /** A foreign key to another table's primary key. A function, so tables can refer to each other. */
-  references(table: () => TableRef): Column<T, N, O, P> {
-    return this.with({ references: table }) as never
+  /**
+   * A foreign key to another table's primary key. A function, so tables can refer to each other.
+   * `onDelete: 'cascade'` deletes this row with the one it points at; `'set null'` (nullable columns) clears it.
+   * The browser does the same to its rows, so a deleted board's cards vanish at once, not when the server says so.
+   */
+  references(table: () => TableRef, options: { onDelete?: 'cascade' | 'set null' } = {}): Column<T, N, O, P> {
+    return this.with({ references: table, ...(options.onDelete ? { onDelete: options.onDelete } : {}) }) as never
   }
 }
 

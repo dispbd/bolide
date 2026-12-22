@@ -1,0 +1,52 @@
+{
+  "name": "@bolide/testing",
+  "version": "0.0.0",
+  "description": "Bolide testing: a cookie-keeping test client, a database per test file, and a browser data client against the app",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "bolide-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./postgres": {
+      "bolide-source": "./src/postgres.ts",
+      "types": "./dist/postgres.d.ts",
+      "default": "./dist/postgres.js"
+    },
+    "./data": {
+      "bolide-source": "./src/data.ts",
+      "types": "./dist/data.d.ts",
+      "default": "./dist/data.js"
+    }
+  },
+  "peerDependencies": {
+    "@bolide/client": "0.0.0",
+    "@bolide/core": "0.0.0",
+    "@bolide/data": "0.0.0",
+    "postgres": "^3.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@bolide/client": {
+      "optional": true
+    },
+    "@bolide/data": {
+      "optional": true
+    },
+    "postgres": {
+      "optional": true
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/clean.mjs dist && tsc -p tsconfig.build.json"
+  },
+  "engines": {
+    "node": ">=20.6"
+  }
+}

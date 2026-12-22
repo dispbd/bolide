@@ -15,6 +15,7 @@ import {
   defineShape,
   defineTable,
   MutatorError,
+  query,
   t,
 } from "@bolide/data";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@bolide/data/server";
 import { createClient, memoryStorage, MutationRejected, type ClientStorage } from "../../src/index.ts";
 import { electricTransport } from "../../src/electric.ts";
+import { bolideTransport } from "../../src/live.ts";
 
 // The whole loop on Postgres alone: browser client → mutate route → transaction → change log → shape stream → client.
 const url =
@@ -66,6 +68,26 @@ const rename = defineMutator({
   },
 });
 
+// More shapes than a browser has connections for one site (six over HTTP/1.1).
+const many = Array.from({ length: 8 }, (_, i) =>
+  defineShape(`todos.mine${i}`, todos, { where: ({ userId }) => (userId ? { ownerId: userId } : false) }),
+);
+
+// Items show to the members of their list: a new membership changes which rows the shape has (a must-refetch).
+const members = defineTable("members", { id: t.text().primaryKey(), listId: t.uuid(), userId: t.uuid() });
+const items = defineTable("items", { id: t.uuid().primaryKey(), listId: t.uuid(), title: t.text() });
+const myItems = defineShape("items.mine", items, {
+  where: ({ userId }) => (userId ? { listId: { in: query(members, "listId", { userId }) } } : false),
+});
+const startList = defineMutator({
+  name: "lists.start",
+  input: z.object({ listId: z.uuid(), itemId: z.uuid(), title: z.string() }),
+  async run({ tx, input, userId }) {
+    await tx.insert(members, { id: `${input.listId}:${userId}`, listId: input.listId, userId: userId! });
+    await tx.insert(items, { id: input.itemId, listId: input.listId, title: input.title });
+  },
+});
+
 const UserId = defineService({
   name: "UserId",
   scope: "request",
@@ -75,10 +97,11 @@ const UserId = defineService({
 
 // The same loop on each source; Electric only when ELECTRIC_URL points at a running one (`npm run db:up`).
 const electricUrl = process.env.ELECTRIC_URL;
-for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : [])] as const)
-describe(`end to end on Postgres (${source})`, () => {
-  const schema = `bolide_e2e_${source.toLowerCase()}_${process.pid}`;
-  const slot = `bolide_e2e_${process.pid}`;
+for (const transport of ["electricTransport", "bolideTransport"] as const)
+for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : [])] as const) {
+describe(`end to end on Postgres (${source}, ${transport})`, () => {
+  const schema = `bolide_e2e_${source.toLowerCase()}_${transport.slice(0, 3)}_${process.pid}`;
+  const slot = `bolide_e2e_${transport.slice(0, 3)}_${process.pid}`;
   const sql = postgres(url, {
     onnotice: () => {},
     connection: { search_path: schema },
@@ -86,7 +109,7 @@ describe(`end to end on Postgres (${source})`, () => {
   let app: App;
   before(async () => {
     await admin.unsafe(`create schema ${schema}`);
-    await sql.unsafe(schemaSql([todos])) // postgresSync installs its change log on first use;
+    await sql.unsafe(schemaSql([todos, members, items])) // postgresSync installs its change log on first use;
     app = await createApp({
       modules: [
         defineModule({
@@ -97,9 +120,9 @@ describe(`end to end on Postgres (${source})`, () => {
         }),
         dataModule({
           sql,
-          tables: [todos],
-          mutators: [create, rename],
-          shapes: [mine],
+          tables: [todos, members, items],
+          mutators: [create, rename, ...(source === "electric" ? [] : [startList])],
+          shapes: [mine, ...many, ...(source === "electric" ? [] : [myItems])],
           sync:
             source === "postgresSync"
               ? postgresSync(sql, { longPoll: 2000 })
@@ -124,15 +147,24 @@ describe(`end to end on Postgres (${source})`, () => {
 
   const browser = (user: string, storage?: ClientStorage) => {
     const requests: URL[] = [];
-    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const open = { now: 0, max: 0 };
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = new Request(new URL(String(input), "http://app.test"), init);
       requests.push(new URL(req.url));
       req.headers.set("x-user", user);
-      return app.fetch(req);
+      open.max = Math.max(open.max, ++open.now);
+      try {
+        // The routes answer whole JSON bodies, so a request is done when its response comes, or when it is
+        // aborted: a browser closes the connection then.
+        const aborted = new Promise<never>((_, reject) => req.signal.addEventListener("abort", () => reject(req.signal.reason), { once: true }));
+        return await Promise.race([app.fetch(req), aborted]);
+      } finally {
+        open.now--;
+      }
     }) as typeof globalThis.fetch;
     const client = createClient({
-      transport: electricTransport({ origin: "http://app.test", fetch }),
-      mutators: [create, rename],
+      transport: (transport === "bolideTransport" ? bolideTransport : electricTransport)({ origin: "http://app.test", fetch }),
+      mutators: [create, rename, startList],
       userId: () => user,
       fetch,
       confirmTimeout: 5000,
@@ -141,7 +173,7 @@ describe(`end to end on Postgres (${source})`, () => {
     const view = client.shape(mine);
     const changes: (readonly unknown[])[] = [];
     view.subscribe(() => changes.push(view.rows()));
-    return { client, view, changes, requests };
+    return { client, view, changes, requests, open };
   };
   const until = async (check: () => boolean, what: string) => {
     for (let i = 0; i < 200 && !check(); i++)
@@ -217,6 +249,49 @@ describe(`end to end on Postgres (${source})`, () => {
     }
   });
 
+  // electric() refuses rules that read other tables.
+  if (source !== "electric")
+  test("a change that makes the shape load again is confirmed by the load's snapshot, without waiting for a txid", async () => {
+    const ann = crypto.randomUUID();
+    const tab = browser(ann);
+    const view = tab.client.shape(myItems);
+    view.subscribe(() => {});
+    try {
+      await view.ready;
+      const listId = crypto.randomUUID();
+      const itemId = crypto.randomUUID();
+      const t0 = Date.now();
+      const m = tab.client.mutate(startList, { listId, itemId, title: "First" });
+      await m.done;
+      assert.equal(m.status, "confirmed");
+      assert.ok(Date.now() - t0 < 2500, `confirmed in ${Date.now() - t0} ms, not after confirmTimeout`);
+      assert.deepEqual(view.rows(), [{ id: itemId, listId, title: "First" }]);
+    } finally {
+      tab.client.close();
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  });
+
+  test("eight shapes leave connections for mutations", { skip: transport === "electricTransport" && "one long-poll per shape" }, async () => {
+    const ann = crypto.randomUUID();
+    const b = browser(ann);
+    try {
+      const views = many.map((sh) => b.client.shape(sh));
+      for (const v of views) v.subscribe(() => {});
+      await Promise.all([b.view.ready, ...views.map((v) => v.ready)]);
+      await new Promise((r) => setTimeout(r, 100));
+      b.open.max = b.open.now;
+      assert.equal(b.open.now, 1, "one live request for all nine shapes");
+      const id = crypto.randomUUID();
+      await b.client.mutate(create, { id, title: "Through" }).done;
+      await until(() => views.every((v) => v.rows().length === 1), "every shape has the new row");
+      assert.ok(b.open.max <= 3, `at most the live request, a mutation and a reload of it, got ${b.open.max}`);
+    } finally {
+      b.client.close();
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  });
+
   test("a reload shows the saved rows and resumes the stream, which brings what changed meanwhile", async () => {
     const ann = crypto.randomUUID();
     const storage = memoryStorage();
@@ -248,3 +323,4 @@ describe(`end to end on Postgres (${source})`, () => {
     }
   });
 });
+}

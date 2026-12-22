@@ -10,6 +10,8 @@ export function follower(source: () => SyncSource, shape: AnyShape, userId?: str
   const req = { table: shape.table.name, columns: shapeColumns(shape), where: whereSql(shape.table, rule === false ? {} : rule) }
   const rows = new Map<string, Record<string, unknown>>()
   const txids: number[] = []
+  /** Why each must-refetch came. */
+  const reasons: string[] = []
   let offset = '-1'
   let handle = ''
   /** Handles a must-refetch has expired: like the Electric client, a load must never give one back. */
@@ -20,6 +22,7 @@ export function follower(source: () => SyncSource, shape: AnyShape, userId?: str
     if (res.status === 409) {
       if (handle) expired.add(handle)
       assert.ok(!expired.has(res.headers.get('electric-handle')!), 'a must-refetch gives a new handle')
+      reasons.push(res.headers.get('bolide-refetch')!)
       return 'must-refetch' as const
     }
     assert.equal(res.status, 200, await res.clone().text())
@@ -36,6 +39,7 @@ export function follower(source: () => SyncSource, shape: AnyShape, userId?: str
   return {
     rows,
     txids,
+    reasons,
     offset: () => offset,
     poll,
     /** Polls until up to date. */

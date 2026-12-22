@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { BolideError, createApp, createLogger, defineService, defineValue, defineModule, ValidationError } from '@bolide/core'
 import { memoryQueue, Queue, queueModule } from '@bolide/queue'
-import { consoleTransport, httpTransport, Mailer, mailModule, MailTransport, memoryTransport, prepareMail, smtpTransport } from '../src/index.ts'
+import { consoleTransport, httpTransport, Mailer, mailModule, mailpitTransport, MailTransport, memoryTransport, postmarkTransport, prepareMail, resendTransport, sendgridTransport, smtpTransport } from '../src/index.ts'
 import { SendMail } from '../src/queue.ts'
 
 const quiet = createLogger({ write: () => {} })
@@ -104,6 +104,60 @@ describe('transports', () => {
       await assert.rejects(make('/fail').send(mail), /answered 422: \{"message":"bad sender"\}/)
     } finally {
       server.close()
+    }
+  })
+})
+
+describe('provider presets', () => {
+  test('post each provider its own body, and read its message id', async () => {
+    const calls: { url: string; headers: Headers; body: Record<string, unknown> }[] = []
+    const real = globalThis.fetch
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url, headers: new Headers(init.headers), body: JSON.parse(String(init.body)) })
+      const answers: Record<string, Response> = {
+        'https://api.resend.com/emails': Response.json({ id: 're-1' }),
+        'https://api.postmarkapp.com/email': Response.json({ MessageID: 'pm-1' }),
+        'https://api.sendgrid.com/v3/mail/send': new Response(null, { status: 202, headers: { 'x-message-id': 'sg-1' } }),
+        'http://localhost:8025/api/v1/send': Response.json({ ID: 'mp-1' }),
+      }
+      return answers[url]!
+    }) as typeof fetch
+    try {
+      const mail = prepareMail({ to: ['Ann <ann@x.io>', 'bob@x.io'], cc: 'cy@x.io', subject: 'Hi', text: 't', html: '<p>h</p>', attachments: [{ filename: 'a.txt', content: 'hello', contentType: 'text/plain' }] }, '"Board" <noreply@x.io>')
+      const ids = [
+        await resendTransport({ apiKey: 'rk' }).send(mail),
+        await postmarkTransport({ serverToken: 'pt' }).send(mail),
+        await sendgridTransport({ apiKey: 'sk' }).send(mail),
+        await mailpitTransport({ url: 'http://localhost:8025/' }).send(mail),
+      ]
+      assert.deepEqual(ids, [{ id: 're-1' }, { id: 'pm-1' }, { id: 'sg-1' }, { id: 'mp-1' }])
+      const [resend, postmark, sendgrid, mailpit] = calls
+      assert.equal(resend!.headers.get('authorization'), 'Bearer rk')
+      assert.deepEqual([resend!.body.to, resend!.body.cc, (resend!.body.attachments as { content: string }[])[0]!.content], [['Ann <ann@x.io>', 'bob@x.io'], ['cy@x.io'], 'aGVsbG8='])
+      assert.equal(postmark!.headers.get('x-postmark-server-token'), 'pt')
+      assert.deepEqual([postmark!.body.To, postmark!.body.TextBody, postmark!.body.HtmlBody, postmark!.body.Bcc], ['Ann <ann@x.io>, bob@x.io', 't', '<p>h</p>', undefined])
+      assert.deepEqual(sendgrid!.body.personalizations, [{ to: [{ name: 'Ann', email: 'ann@x.io' }, { email: 'bob@x.io' }], cc: [{ email: 'cy@x.io' }] }])
+      assert.deepEqual(sendgrid!.body.from, { name: 'Board', email: 'noreply@x.io' })
+      assert.deepEqual(sendgrid!.body.content, [{ type: 'text/plain', value: 't' }, { type: 'text/html', value: '<p>h</p>' }])
+      assert.deepEqual([mailpit!.body.From, mailpit!.body.To], [{ Email: 'noreply@x.io', Name: 'Board' }, [{ Email: 'ann@x.io', Name: 'Ann' }, { Email: 'bob@x.io' }]])
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+
+  test('a send stops when its signal aborts', async () => {
+    const real = globalThis.fetch
+    globalThis.fetch = ((_url: string, init: RequestInit) => new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))) as typeof fetch
+    try {
+      const app = await createApp({ modules: [mailModule({ transport: resendTransport({ apiKey: 'k' }), from: 'f@x.io' })], logger: quiet })
+      const abort = new AbortController()
+      const sending = app.get(Mailer).send({ to: 'a@x.io', subject: 's', text: 't' }, { signal: abort.signal })
+      abort.abort(new Error('job timed out'))
+      await assert.rejects(sending, /job timed out/)
+      await assert.rejects(app.get(Mailer).send({ to: 'a@x.io', subject: 's', text: 't' }, { signal: abort.signal }), /job timed out/, 'already aborted: not sent')
+      await app.close()
+    } finally {
+      globalThis.fetch = real
     }
   })
 })

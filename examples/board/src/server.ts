@@ -1,6 +1,6 @@
 import type { App } from '@bolide/core'
 import { migrate, readMigrations } from '@bolide/data/server'
-import { consoleTransport, httpTransport } from '@bolide/mail'
+import { consoleTransport, mailpitTransport } from '@bolide/mail'
 import { postgresQueue } from '@bolide/queue'
 import { diskStorage } from '@bolide/storage'
 import postgres from 'postgres'
@@ -12,7 +12,8 @@ import { buildApp } from './app.ts'
  *
  * - DATABASE_URL: Postgres (docker-compose.yml starts one).
  * - UPLOAD_DIR: where attached files go. Default `.uploads`.
- * - MAIL_API_URL: Mailpit's send API (docker-compose.yml), or swap `httpTransport` for your provider. Without it, mail is logged.
+ * - MAILPIT_URL: Mailpit (docker-compose.yml), or swap `mailpitTransport` for your provider's (`resendTransport`,
+ *   `postmarkTransport`, `sendgridTransport`). Without it, mail is logged.
  * - APP_URL: the public address, for links in mail. MAIL_FROM: the sender.
  */
 export default async function createServer(): Promise<App> {
@@ -22,7 +23,7 @@ export default async function createServer(): Promise<App> {
     const { applied } = await migrate(sql, await readMigrations('migrations'))
     if (applied.length) console.log(`applied ${applied.join(', ')}`)
   }
-  const mailApi = process.env.MAIL_API_URL
+  const mailpit = process.env.MAILPIT_URL
   const app = await buildApp({
     sql,
     url,
@@ -31,17 +32,9 @@ export default async function createServer(): Promise<App> {
     // Jobs live in Postgres, so a restart doesn't lose them and every instance shares them.
     queue: postgresQueue(sql),
     mailFrom: process.env.MAIL_FROM || undefined,
-    mail: mailApi ? httpTransport({ url: mailApi, body: mailpitBody }) : consoleTransport(),
+    mail: mailpit ? mailpitTransport({ url: mailpit }) : consoleTransport(),
   })
   // The connection pool would otherwise outlive the app (and keep the process alive).
   return { ...app, close: async () => (await app.close(), await sql.end({ timeout: 5 })) }
 }
 
-/** Mailpit's `POST /api/v1/send` body. Other providers take a similar one. */
-function mailpitBody(mail: { from: string; to: readonly string[]; subject: string; text?: string; html?: string }) {
-  const address = (a: string) => {
-    const m = /^(.*)<(.+)>$/.exec(a)
-    return m ? { Name: m[1]!.trim(), Email: m[2]! } : { Email: a }
-  }
-  return { From: address(mail.from), To: mail.to.map(address), Subject: mail.subject, Text: mail.text, HTML: mail.html }
-}

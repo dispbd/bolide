@@ -1,5 +1,4 @@
-import { createClient } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient } from '@bolide/client'
 import { indexedDbStorage } from '@bolide/client/idb'
 import { bolide } from '@bolide/vue'
 import { createApp } from 'vue'
@@ -14,7 +13,7 @@ const userId = await fetch('/api/me')
   .catch(() => localStorage.getItem('userId') ?? undefined)
 
 const client = createClient({
-  transport: electricTransport(),
+  transport: bolideTransport(),
   mutators,
   userId: () => userId,
   // A reload shows the last rows at once, and changes made offline are sent when the server is back.

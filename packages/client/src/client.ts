@@ -3,18 +3,22 @@ import {
   checkInsert,
   checkPatch,
   fromSqlRow,
+  isQuery,
   MutatorError,
   normalizeRow,
+  stableJson,
   withDefaults,
   type AnyMutator,
   type AnyShape,
   type AnyTable,
+  type ColumnDef,
   type MutatorInput,
   type MutatorTx,
   type ShapeRow,
+  type Where,
 } from '@bolide/data'
 import type { ClientStorage } from './storage.ts'
-import type { SyncChange, SyncPosition, SyncTransport } from './transport.ts'
+import type { SyncChange, SyncPosition, SyncSnapshot, SyncTransport } from './transport.ts'
 import { matches } from './where.ts'
 
 type Rows = Map<string, Record<string, unknown>>
@@ -132,6 +136,11 @@ interface ShapeState {
   markReady: () => void
   saveTimer?: ReturnType<typeof setTimeout>
   position?: SyncPosition
+  /**
+   * After must-refetch: the rows of the load in progress, with the txids it brought. `rows` keeps showing the
+   * old rows until the load's snapshot (or up-to-date) arrives, then the two are swapped in one step.
+   */
+  reloading?: { rows: Rows; txids: string[] }
 }
 
 const closedError = () => new MutationRejected('the client was closed before the server confirmed this change', 0, 'closed')
@@ -156,12 +165,25 @@ export function createClient(options: ClientOptions) {
     mutators.set(m.name, m)
   }
 
+  /** By shape name, plus its params for a shape made by `with(params)`. */
   const shapes = new Map<string, ShapeState>()
+  const definitions = new Map<string, unknown>()
   const pending: PendingMutation[] = []
   /** Table name → rows as the UI sees them: synced rows of every active shape, then pending writes. */
   let view = new Map<string, Rows>()
-  const seenTxids = new Set<string>()
-  const txidWaiters = new Map<string, () => void>()
+  /** Txid → the shapes whose stream has brought it. */
+  const seenTxids = new Map<string, Set<ShapeState>>()
+  /** Mutations waiting for their txid: each checks again after every txid, snapshot or stopped stream. */
+  const txidWaiters = new Set<() => void>()
+  /** Txids that a mutation is waiting on: kept when `seenTxids` is trimmed, or it would wait out the timeout. */
+  const waitedTxids = new Set<string>()
+  const recheckWaiters = () => {
+    for (const check of [...txidWaiters]) check()
+  }
+  /** The snapshot each shape's rows were last loaded in. */
+  const snapshots = new Map<ShapeState, SyncSnapshot>()
+  /** Whether shape `s` has the effects of transaction `txid`: its stream brought the txid, or a load already showed it. */
+  const hasTxid = (s: ShapeState, txid: string) => !!seenTxids.get(txid)?.has(s) || (snapshots.has(s) && visibleIn(txid, snapshots.get(s)!))
 
   // ---- status and storage ----
 
@@ -207,8 +229,14 @@ export function createClient(options: ClientOptions) {
     return rows
   }
 
-  /** A MutatorTx over a working copy of the view; its writes are recorded as ops. */
-  function localTx(v: Map<string, Rows>, ops: Op[]): MutatorTx {
+  /**
+   * A MutatorTx over a working copy of the view; its writes are recorded as ops. In a `replay` (a rebase over new
+   * synced rows) an insert may find its row already there: one shape has brought it before the others brought the
+   * rest of the transaction, so the insert writes over it instead of failing the whole run. The cost: a real clash
+   * of keys (someone else made the same key) shows the local row until the server rejects the mutation, and values
+   * the client filled in (defaults such as `now()`) show over the server's until it is confirmed.
+   */
+  function localTx(v: Map<string, Rows>, ops: Op[], replay = false): MutatorTx {
     const invalid = (issues: { message: string }[]) => {
       throw new MutatorError('invalid_input', issues.map((i) => i.message).join('; '))
     }
@@ -217,13 +245,19 @@ export function createClient(options: ClientOptions) {
         const row = tableView(v, table).get(String(id))
         return row ? (structuredClone(row) as never) : undefined
       },
+      async find(table, where = {}) {
+        const w = resolveQueries(v, table, where as Where<AnyTable>)
+        const out: Record<string, unknown>[] = []
+        for (const row of tableView(v, table).values()) if (matches(table, row, w)) out.push(structuredClone(row))
+        return out as never
+      },
       async insert(table, row) {
         const issues = checkInsert(table, row)
         if (issues.length) invalid(issues)
         const full = withDefaults(table, row as Record<string, unknown>) as Record<string, unknown>
         const key = keyOf(table, full)
         const rows = tableView(v, table)
-        if (rows.has(key)) throw new MutatorError('conflict', `${table.name} ${key} already exists.`)
+        if (rows.has(key) && !replay) throw new MutatorError('conflict', `${table.name} ${key} already exists.`)
         rows.set(key, full)
         ops.push({ table, type: 'put', key, row: full })
         return structuredClone(full) as never
@@ -241,17 +275,53 @@ export function createClient(options: ClientOptions) {
         ops.push({ table, type: 'put', key, row: next })
       },
       async delete(table, id) {
-        const key = String(id)
-        tableView(v, table).delete(key)
-        ops.push({ table, type: 'delete', key })
+        remove(table, String(id))
       },
+    }
+
+    /** Deletes a row, then does what the server's foreign keys will: cascade, or set the column to null. */
+    function remove(table: AnyTable, key: string) {
+      const rows = tableView(v, table)
+      rows.delete(key)
+      ops.push({ table, type: 'delete', key })
+      for (const child of new Set([...shapes.values()].map((s) => s.shape.table))) {
+        for (const [col, def] of Object.entries(child.columns) as [string, ColumnDef][]) {
+          if (!def.onDelete || def.references?.().name !== table.name) continue
+          for (const [k, row] of [...tableView(v, child)]) {
+            if (row[col] === null || row[col] === undefined || String(row[col]) !== key) continue
+            if (def.onDelete === 'cascade') remove(child, k)
+            else {
+              const next = { ...row, [col]: null }
+              tableView(v, child).set(k, next)
+              ops.push({ table: child, type: 'put', key: k, row: next })
+            }
+          }
+        }
+      }
     }
   }
 
-  async function runLocal(p: PendingMutation, v: Map<string, Rows>): Promise<void> {
+  /** Turns each `{ in: query(...) }` into the list of values the local rows give, so `matches` can decide it. */
+  function resolveQueries(v: Map<string, Rows>, table: AnyTable, where: Where<AnyTable>): Where<AnyTable> {
+    const out: Record<string, unknown> = {}
+    for (const [k, cond] of Object.entries(where)) {
+      const sub = cond !== null && typeof cond === 'object' && 'in' in cond && isQuery(cond.in) ? cond.in : undefined
+      if (!sub) {
+        out[k] = cond
+        continue
+      }
+      const inner = resolveQueries(v, sub.table, sub.where)
+      const values = new Set<unknown>()
+      for (const row of tableView(v, sub.table).values()) if (matches(sub.table, row, inner)) values.add(row[sub.column])
+      out[k] = { in: [...values].filter((x) => x !== null && x !== undefined) }
+    }
+    return out as Where<AnyTable>
+  }
+
+  async function runLocal(p: PendingMutation, v: Map<string, Rows>, replay = false): Promise<void> {
     const ops: Op[] = []
     try {
-      await p.mutator.run({ tx: localTx(v, ops), input: p.input, side: 'client', userId: userId() })
+      await p.mutator.run({ tx: localTx(v, ops, replay), input: p.input, side: 'client', userId: userId() })
       p.ops = ops
     } catch (e) {
       // A writes-then-throws run must not leave half its writes in the working copy.
@@ -278,7 +348,7 @@ export function createClient(options: ClientOptions) {
       for (const p of pending) {
         if (!p.mutator.local) continue
         // A pending change that no longer applies to the new rows (the server already has it, or it conflicts) shows nothing.
-        await runLocal(p, next).catch(() => {})
+        await runLocal(p, next, true).catch(() => {})
       }
       view = next
       publish()
@@ -318,31 +388,52 @@ export function createClient(options: ClientOptions) {
 
   function applySync(s: ShapeState, changes: SyncChange[], txids: readonly string[]) {
     const table = s.shape.table
+    const rows = s.reloading?.rows ?? s.rows
     for (const c of changes) {
       const row = normalizeRow(table, fromSqlRow(table, c.row)) as Record<string, unknown>
       const key = keyOf(table, row)
-      if (c.type === 'delete') s.rows.delete(key)
-      else s.rows.set(key, c.type === 'update' ? { ...s.rows.get(key), ...row } : row)
+      if (c.type === 'delete') rows.delete(key)
+      else rows.set(key, c.type === 'update' ? { ...rows.get(key), ...row } : row)
     }
+    // Rows that aren't shown yet can't confirm a mutation: its optimistic copy would go before they replace it.
+    if (s.reloading) s.reloading.txids.push(...txids)
+    else seen(s, txids)
+  }
+
+  /** The load after must-refetch is complete: its rows replace the old ones, and its txids count from now. */
+  function finishReload(s: ShapeState) {
+    const r = s.reloading
+    if (!r) return
+    s.reloading = undefined
+    s.rows = r.rows
+    seen(s, r.txids)
+  }
+
+  function seen(s: ShapeState, txids: readonly string[]) {
     for (const t of txids) {
-      seenTxids.add(t)
-      txidWaiters.get(t)?.()
+      const by = seenTxids.get(t)
+      if (by) by.add(s)
+      else seenTxids.set(t, new Set([s]))
     }
-    // Only txids that arrive before their mutation's answer matter; keep the newest few.
-    if (seenTxids.size > 1000) for (const t of seenTxids) if (seenTxids.delete(t) && seenTxids.size <= 500) break
+    // Only txids whose mutation hasn't been confirmed yet matter; keep the newest few.
+    if (seenTxids.size > 1000) for (const t of seenTxids.keys()) if (!waitedTxids.has(t) && seenTxids.delete(t) && seenTxids.size <= 500) break
+    if (txids.length) recheckWaiters()
     void rebuild()
   }
 
   // ---- shapes ----
 
   function shape<S extends AnyShape>(sh: S): ShapeView<ShapeRow<S>> {
-    let s = shapes.get(sh.name)
-    if (s && s.shape !== sh) throw new TypeError(`two shapes are named "${sh.name}".`)
+    if (sh.params) throw new TypeError(`shape "${sh.name}" takes params: sync ${sh.name}.with({ ... }) instead.`)
+    const def = sh.of ?? sh
+    if ((definitions.get(sh.name) ?? def) !== def) throw new TypeError(`two shapes are named "${sh.name}".`)
+    definitions.set(sh.name, def)
+    let s = shapes.get(shapeId(sh))
     if (!s) {
       let markReady = () => {}
       const ready = new Promise<void>((r) => (markReady = r))
       s = { shape: sh, rows: new Map(), status: 'loading', listeners: new Set(), view: [], ready, markReady }
-      shapes.set(sh.name, s)
+      shapes.set(shapeId(sh), s)
     }
     const state = s
     return {
@@ -361,10 +452,13 @@ export function createClient(options: ClientOptions) {
             setTimeout(() => {
               if (state.listeners.size || !state.stop) return
               flushShapeSave(state)
+              snapshots.delete(state)
               state.stop()
               state.stop = undefined
               state.rows.clear()
+              state.reloading = undefined
               state.status = 'loading'
+              recheckWaiters()
               void rebuild()
             }, 0)
         }
@@ -379,7 +473,7 @@ export function createClient(options: ClientOptions) {
     }
     const open = (resume?: SyncPosition) =>
       options.transport.subscribe(
-        { url: `${base}/shape/${encodeURIComponent(sh.name)}`, shape: sh, headers, ...(resume ? { resume } : {}) },
+        { url: `${base}/shape/${encodeURIComponent(sh.name)}${sh.args === undefined ? '' : `?args=${encodeURIComponent(stableJson(sh.args))}`}`, shape: sh, headers, ...(resume ? { resume } : {}) },
         {
           changes: (changes, txids) => {
             setStatus({ online: true })
@@ -387,6 +481,8 @@ export function createClient(options: ClientOptions) {
           },
           upToDate: () => {
             setStatus({ online: true })
+            // finishReload rebuilds through seen().
+            if (state.reloading) finishReload(state)
             if (state.status === 'ready') return
             // After the rebuild that applySync queued, so `await ready` sees the first rows.
             void rebuild().then(() => {
@@ -396,11 +492,21 @@ export function createClient(options: ClientOptions) {
               notify()
             })
           },
+          snapshot: (snapshot) => {
+            // The snapshot ends a load's rows: swap them in before it can confirm anything.
+            finishReload(state)
+            snapshots.set(state, snapshot)
+            recheckWaiters()
+            void rebuild()
+          },
           reset: () => {
-            state.rows.clear()
+            snapshots.delete(state)
+            // The old rows stay on screen until the new load is in: clearing them now would make every row of
+            // the shape vanish for the length of a request (a whole board, say, after the user joined it).
+            state.reloading = { rows: new Map(), txids: [] }
             clearTimeout(state.saveTimer)
             state.saveTimer = undefined
-            write((st) => st.delete(shapeKey(sh.name)), 'delete')
+            write((st) => st.delete(shapeKey(shapeId(sh))), 'delete')
             void rebuild()
           },
           error: () => {
@@ -420,7 +526,7 @@ export function createClient(options: ClientOptions) {
     void (async () => {
       let resume: SyncPosition | undefined
       try {
-        const saved = (await storage.get(shapeKey(sh.name))) as SavedShape | undefined
+        const saved = (await storage.get(shapeKey(shapeId(sh)))) as SavedShape | undefined
         const columns = sh.columns as string[]
         if (saved && !state.stop && saved.columns.join() === columns.join()) {
           for (const row of saved.rows) state.rows.set(keyOf(sh.table, row), row)
@@ -456,7 +562,7 @@ export function createClient(options: ClientOptions) {
     clearTimeout(state.saveTimer)
     state.saveTimer = undefined
     const saved: SavedShape = { columns: [...(state.shape.columns as string[])], rows: [...state.rows.values()], position: state.position }
-    write((st) => st.set(shapeKey(state.shape.name), saved))
+    write((st) => st.set(shapeKey(shapeId(state.shape)), saved))
   }
 
   // ---- mutations ----
@@ -611,22 +717,54 @@ export function createClient(options: ClientOptions) {
   }
   globalThis.addEventListener?.('online', onOnline)
 
-  async function confirm(p: PendingMutation, txid: string | undefined) {
-    const synced = new Set([...shapes.values()].filter((s) => s.stop).map((s) => s.shape.table))
-    const waits = p.ops.some((op) => synced.has(op.table))
-    if (txid !== undefined && waits && !seenTxids.has(txid)) {
-      const id = txid
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, confirmTimeout)
-        function done() {
-          clearTimeout(timer)
-          txidWaiters.delete(id)
-          resolve()
-        }
-        txidWaiters.set(id, done)
-      })
+  /**
+   * The streaming shapes that show a row this mutation wrote: the shapes it already was in (an update or delete
+   * reaches them), and the shapes whose rule takes the new row. Each must bring the change before the optimistic
+   * copy goes, or the row would vanish from that shape for a moment. Taken when the server answers: a shape that
+   * starts streaming later isn't waited for (its first load usually shows the change anyway).
+   */
+  function shapesShowing(p: PendingMutation): ShapeState[] {
+    const out: ShapeState[] = []
+    // A copy, so tables that resolveQueries reads are cached outside the live view.
+    const v = new Map(view)
+    for (const s of shapes.values()) {
+      if (!s.stop) continue
+      const table = s.shape.table
+      const ops = p.ops.filter((op) => op.table === table)
+      if (!ops.length) continue
+      const rule = s.shape.where({ userId: userId() })
+      // `matches` lets any `in: query(...)` through, which would make this shape wait for rows the server never
+      // sends it; decide those from the local rows (pending writes included) instead. When the other table isn't
+      // synced here, the shape isn't waited for: the safe side, at worst a brief flicker instead of a long wait.
+      const where = rule === false ? false : resolveQueries(v, table, rule)
+      if (ops.some((op) => s.rows.has(op.key) || (op.type === 'put' && where !== false && matches(table, op.row, where)))) out.push(s)
     }
-    if (txid !== undefined) seenTxids.delete(txid)
+    return out
+  }
+
+  async function confirm(p: PendingMutation, txid: string | undefined) {
+    if (txid !== undefined) {
+      const id = txid
+      const showing = shapesShowing(p)
+      // A shape that stopped streaming has nothing more to bring.
+      const waiting = () => showing.some((s) => s.stop && !hasTxid(s, id))
+      waitedTxids.add(id)
+      if (waiting())
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, confirmTimeout)
+          function check() {
+            if (closed || !waiting()) done()
+          }
+          function done() {
+            clearTimeout(timer)
+            txidWaiters.delete(check)
+            resolve()
+          }
+          txidWaiters.add(check)
+        })
+      waitedTxids.delete(id)
+      seenTxids.delete(id)
+    }
     if (closed) return // close() already rejected it
     p.status = 'confirmed'
     await finish(p)
@@ -675,7 +813,7 @@ export function createClient(options: ClientOptions) {
         reject(p, closedError())
       }
       for (const wake of [...naps]) wake()
-      for (const done of [...txidWaiters.values()]) done()
+      recheckWaiters()
       for (const s of shapes.values()) {
         s.stop?.()
         s.stop = undefined
@@ -703,3 +841,22 @@ function sameRows(a: readonly Record<string, unknown>[], b: readonly Record<stri
   return true
 }
 
+
+const shapeId = (sh: AnyShape) => (sh.args === undefined ? sh.name : `${sh.name}?${stableJson(sh.args)}`)
+
+/**
+ * Does `snapshot` show transaction `txid`? Txids from the server are 32-bit (`xid`) while snapshots are 64-bit
+ * (`xid8`), so the txid is first placed in the snapshot's epoch, the way the server does.
+ */
+export function visibleIn(txid: string, snapshot: SyncSnapshot): boolean {
+  let id: bigint
+  try {
+    id = BigInt(txid)
+  } catch {
+    return false
+  }
+  const xmax = BigInt(snapshot.xmax)
+  const full = xmax + BigInt.asIntN(32, id - BigInt.asUintN(32, xmax))
+  if (full < BigInt(snapshot.xmin)) return true
+  return full < xmax && !snapshot.xip.some((x) => BigInt(x) === full)
+}

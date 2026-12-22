@@ -301,7 +301,11 @@ export function dataModule(options: DataModuleOptions): Module {
         const answers = await Promise.all(
           body.shapes.map(async ({ name, query }): Promise<LiveAnswer | undefined> => {
             try {
-              const res = await serveShape(name, new URLSearchParams(query), first.signal, userId, log, sync!)
+              const q = new URLSearchParams(query)
+              // The answers are read here as JSON, so a shape can't ask for an event stream through this route.
+              q.delete('live_sse')
+              q.delete('experimental_live_sse')
+              const res = await serveShape(name, q, first.signal, userId, log, sync!)
               const messages = res.ok || res.status === 409 ? ((await res.json()) as unknown[]) : undefined
               // The first shape with news ends the wait for all; one that is merely still up to date doesn't.
               if (res.status !== 200 || (messages && messages.some((m) => !isUpToDate(m)))) stop()

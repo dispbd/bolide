@@ -131,7 +131,7 @@ describe(`end to end on Postgres (${source}, ${transport})`, () => {
               : source === "electric"
                 ? electric({ url: electricUrl!, schema })
                 : source === "shapeline"
-                  ? shapeline({ url: shapelineUrl!, schema })
+                  ? shapeline({ url: shapelineUrl!, schema, secret: process.env.SHAPELINE_SECRET })
                 : replicationSync(sql, { url, slot, publication: slot, longPoll: 2000 }),
           userId: UserId,
         }),

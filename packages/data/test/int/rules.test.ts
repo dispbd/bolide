@@ -29,7 +29,7 @@ for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['sh
         source === 'postgresSync'
           ? postgresSync(sql, { longPoll: 300 })
           : source === 'shapeline'
-            ? shapeline({ url: shapelineUrl!, schema })
+            ? shapeline({ url: shapelineUrl!, schema, secret: process.env.SHAPELINE_SECRET })
             : replicationSync(sql, { url, slot, publication: slot, longPoll: 300 })
       await sync.start?.(['todos', 'members'])
     })

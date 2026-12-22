@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { createClient, type Client } from '@bolide/client'
-import { electricTransport } from '@bolide/client/electric'
+import { bolideTransport, createClient, type Client } from '@bolide/client'
 import { migrate, readMigrations, shapeline } from '@bolide/data/server'
 import { memoryTransport } from '@bolide/mail'
 import { memoryQueue, Queue } from '@bolide/queue'
@@ -32,7 +31,7 @@ describe(`board on ${source}`, { skip: !(url && shapelineUrl) && 'set DATABASE_U
     await admin.unsafe(`create schema ${schema}`)
     await migrate(sql, await readMigrations(new URL('../migrations', import.meta.url).pathname))
     app = await buildApp(
-      { sql, mail, storage: memoryStorage(), queue: memoryQueue(), ...(source === 'shapeline' ? { sync: shapeline({ url: shapelineUrl!, schema }) } : { url, slot }) },
+      { sql, mail, storage: memoryStorage(), queue: memoryQueue(), ...(source === 'shapeline' ? { sync: shapeline({ url: shapelineUrl!, schema, secret: process.env.SHAPELINE_SECRET }) } : { url, slot }) },
       { env: { LOG_LEVEL: 'warn', APP_URL: 'https://board.example' } },
     )
   })
@@ -64,7 +63,7 @@ describe(`board on ${source}`, { skip: !(url && shapelineUrl) && 'set DATABASE_U
     const res = await post('/api/signup', { name, email: `${name.toLowerCase()}@example.com`, password: 'correct horse' })
     assert.equal(res.status, 201)
     const { id } = (await res.json()) as { id: string }
-    const client = createClient({ transport: electricTransport({ origin: 'http://board.test', fetch }), mutators, userId: () => id, fetch, confirmTimeout: 5000 })
+    const client = createClient({ transport: bolideTransport({ origin: 'http://board.test', fetch }), mutators, userId: () => id, fetch, confirmTimeout: 5000 })
     clients.push(client)
     const [boards, lanes, cards] = [client.shape(boardsShape), client.shape(lanesShape), client.shape(cardsShape)]
     // A view syncs while something watches it, as a mounted component does.
@@ -96,11 +95,10 @@ describe(`board on ${source}`, { skip: !(url && shapelineUrl) && 'set DATABASE_U
     await created.done
     timings["Ann's board is confirmed"] = Math.round(performance.now() - start)
     assert.equal(created.status, 'confirmed')
-    // The server's answer can confirm the board through one shape before the next one brings its lanes.
-    await until(() => ann.lanes.rows().length === 3, "Ann's lanes")
+    assert.equal(ann.lanes.rows().length, 3, "Ann's lanes stay on screen through the confirmation")
     assert.deepEqual(bob.boards.rows(), [], "Bob isn't on the board")
 
-    // Ann invites Bob; once he accepts, his membership row makes shapeline send him the board, its lanes and cards.
+    // Ann invites Bob; once he accepts, his membership row moves the board, its lanes and cards into his shapes.
     const card = crypto.randomUUID()
     start = performance.now()
     await ann.client.mutate(addCard, { id: card, laneId: lanes[0]!.id, title: 'Write the announcement', position: 1 }).done
@@ -123,7 +121,7 @@ describe(`board on ${source}`, { skip: !(url && shapelineUrl) && 'set DATABASE_U
     await bob.client.mutate(updateCard, { id: second, done: true }).applied
     timings["Bob's update reaches Ann"] = await until(() => ann.cards.rows().find((c) => c.id === second)?.done === true, "Bob's update reaches Ann")
 
-    // Ann removes Bob: the membership row goes, and shapeline makes Bob's tab load his shapes again, now empty.
+    // Ann removes Bob: the membership row goes, and shapeline sends Bob's tab deletes for the board's rows.
     start = performance.now()
     const removed = ann.client.mutate(removeMember, { boardId: board, userId: bob.id })
     await removed.applied

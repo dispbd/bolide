@@ -89,13 +89,21 @@ describe('shapes', () => {
 
   test('shapeline() also sends the rows of other tables that a rule reads', async () => {
     let asked: URL | undefined
-    const source = shapeline({ url: 'http://shapeline:3100', schema: 'app', fetch: async (u) => ((asked = new URL(String(u))), Response.json([])) })
+    let auth: string | null = null
+    const source = shapeline({
+      url: 'http://shapeline:3100',
+      schema: 'app',
+      secret: 's3cret',
+      fetch: async (u, init) => ((asked = new URL(String(u))), (auth = new Headers(init?.headers).get('authorization')), Response.json([])),
+    })
     assert.equal(source.subqueries, true)
     const where = whereSql(users, { id: { in: query(todos, 'ownerId', { done: false }) } })
     await source.fetchShape({ table: 'users', columns: ['id'], where, protocol: new URLSearchParams('offset=-1'), signal: AbortSignal.timeout(1000) })
     assert.equal(asked!.searchParams.get('table'), '"app"."users"')
     assert.equal(asked!.searchParams.get('where'), where.sql)
     assert.deepEqual(JSON.parse(asked!.searchParams.get('deps')!), [{ table: '"app"."todos"', where: '"done" = $1', params: ['false'] }])
+    assert.equal(auth, 'Bearer s3cret', 'the secret goes in a header')
+    assert.equal(asked!.searchParams.get('secret'), null, 'and not in the URL')
     await assert.rejects(electric({ url: 'http://e', fetch: async () => Response.json([]) }).fetchShape({ table: 'users', columns: ['id'], where, protocol: new URLSearchParams(), signal: AbortSignal.timeout(1000) }), /shapeline\(\)/)
   })
 

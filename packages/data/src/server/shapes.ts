@@ -110,22 +110,23 @@ export interface ShapelineOptions {
   url: string
   /** The Postgres schema of the tables, when it isn't `public`. */
   schema?: string
-  /** shapeline's `SECRET`, sent as a query param; keep it on the server. */
+  /** shapeline's `SECRET`, sent as `Authorization: Bearer`; keep it on the server. */
   secret?: string
   /** Swappable for tests. */
   fetch?: typeof fetch
 }
 
 /**
- * Shapes from [shapeline](https://github.com/dispbd/shapeline), a sync service that speaks Electric's protocol
- * and also follows rules that read other tables (`query()`): it is told which rows of those tables the rule reads,
- * and makes clients load the shape again when one of them changes. Proxied through the app like `electric()`.
+ * Shapes from [shapeline](https://github.com/dispbd/shapeline), a sync service in Rust that speaks Electric's
+ * protocol from Postgres logical replication, and also follows rules that read other tables (`query()`): it is
+ * told which rows of those tables the rule reads, and sends the rows a change to them moves in or out of the shape.
+ * Proxied through the app like `electric()`.
  */
 export function shapeline(options: ShapelineOptions): SyncSource {
-  return { ...shapeProxy(options, true), subqueries: true }
+  return { ...shapeProxy({ url: options.url, schema: options.schema, fetch: options.fetch }, true, options.secret), subqueries: true }
 }
 
-function shapeProxy(options: ElectricOptions, deps: boolean): SyncSource {
+function shapeProxy(options: ElectricOptions, deps: boolean, bearer?: string): SyncSource {
   const doFetch = options.fetch ?? fetch
   const name = (table: string) => (options.schema ? `${q(options.schema)}.${q(table)}` : table)
   return {
@@ -146,7 +147,8 @@ function shapeProxy(options: ElectricOptions, deps: boolean): SyncSource {
       if (deps && where.deps?.length) url.searchParams.set('deps', JSON.stringify(where.deps.map((d) => ({ table: name(d.table), where: d.where.sql, params: d.where.params }))))
       if (options.sourceId) url.searchParams.set('source_id', options.sourceId)
       if (options.secret) url.searchParams.set('secret', options.secret)
-      const res = await doFetch(url, { signal })
+      // A header rather than a query param, so the secret stays out of access logs.
+      const res = await doFetch(url, { signal, ...(bearer ? { headers: { authorization: `Bearer ${bearer}` } } : {}) })
       const headers = new Headers(res.headers)
       // fetch already decoded the body.
       headers.delete('content-encoding')

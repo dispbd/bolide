@@ -111,7 +111,7 @@ export interface OAuthModuleOptions<D extends Deps> {
 const STATE_TTL = 10 * 60_000
 /** A path on this site, or undefined. Parsed like a browser would (which drops tabs and newlines), so `/\t/evil.com` is refused. */
 const localPath = (p: string | null | undefined) => {
-  if (!p || !p.startsWith('/')) return undefined
+  if (!p || !p.startsWith('/') || !URL.canParse(p, 'http://local.invalid')) return undefined
   const u = new URL(p, 'http://local.invalid')
   return u.origin === 'http://local.invalid' ? u.pathname + u.search + u.hash : undefined
 }

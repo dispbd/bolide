@@ -92,7 +92,7 @@ describe('oauthModule', () => {
     assert.deepEqual(profiles[1], { provider: 'google', id: 'g-1', email: undefined, name: 'Gee', avatarUrl: undefined })
 
     // A next that a browser would read as another site goes to / instead (browsers drop the tab in `/\t/evil`).
-    for (const next of ['/%09/evil.example', '/%5Cevil.example', '//evil.example', '/%0A/evil.example', 'https://evil.example']) {
+    for (const next of ['/%09/evil.example', '/%5Cevil.example', '//evil.example', '/%0A/evil.example', 'https://evil.example', '//%5B']) {
       const s = await get(`/auth/github?next=${next}`)
       const st = new URL(s.headers.get('location')!).searchParams.get('state')!
       assert.equal((await get(`/auth/github/callback?code=good&state=${st}`, cookieOf(s, 'oauth_github'))).headers.get('location'), '/', next)
@@ -114,6 +114,7 @@ describe('oauthModule', () => {
     assert.throws(() => oauthModule({ providers: [github({ clientId: 'a', clientSecret: 'b' }), github({ clientId: 'a', clientSecret: 'b' })], signIn }), /two OAuth providers are named "github"/)
     assert.throws(() => oauthModule({ providers: [], signIn, baseUrl: 'https://app.example.com/path' }), /takes an origin/)
     assert.throws(() => oauthModule({ providers: [], signIn, baseUrl: 'app.example.com' }), /takes an origin/)
+    assert.throws(() => oauthModule({ providers: [], signIn, failureRedirect: '//[' }), /a path on this site/)
     assert.throws(() => oauthModule({ providers: [], signIn, failureRedirect: 'https://evil.example' }), /a path on this site/)
   })
 })

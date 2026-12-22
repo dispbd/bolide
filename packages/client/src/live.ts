@@ -16,6 +16,8 @@ interface Sub {
   handle?: string
   cursor?: string
   live: boolean
+  /** Per-shape 5xx answers in a row from the long-poll, for its backoff. */
+  liveFailures: number
   stopped: boolean
   abort: AbortController
 }
@@ -81,16 +83,18 @@ export function bolideTransport(options: BolideTransportOptions = {}): SyncTrans
         const sub = live[i]
         if (!a || !sub || sub.stopped) continue
         if (a.status === 200 || a.status === 409) {
+          sub.liveFailures = 0
           const reset = take(sub, a.headers, a.messages ?? [])
           if (reset) {
             sub.live = false
             void load(sub)
           }
         } else if (a.status >= 500) {
-          // A shape's source is down for now (Electric starting, say): load it again with backoff, like a failed load.
+          // A shape's source is down for now (Electric starting, say): load it again after a backoff. A load can
+          // succeed while live requests keep failing, so the count is the shape's own, not load()'s.
           sub.live = false
           sub.sink.offline?.()
-          void load(sub)
+          void wait(backoff(sub.liveFailures++)).then(() => load(sub))
         } else fail(sub, new HttpStatus(a.status, a.error ?? ''))
       }
     } catch (e) {
@@ -184,6 +188,7 @@ export function bolideTransport(options: BolideTransportOptions = {}): SyncTrans
         offset: resume?.offset ?? '-1',
         ...(resume ? { handle: resume.handle } : {}),
         live: false,
+        liveFailures: 0,
         stopped: false,
         abort: new AbortController(),
       }

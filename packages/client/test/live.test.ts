@@ -41,4 +41,28 @@ describe('bolideTransport', () => {
     assert.deepEqual(loads, ['-1', '0_1'], 'loaded again from where it was')
     assert.deepEqual(changes.map((c) => c.row.title), ['After'])
   })
+
+  test('a shape whose live requests keep failing backs off between loads', async () => {
+    let loads = 0
+    let polls = 0
+    const fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') {
+        loads++
+        return Response.json([upToDate], { headers: { 'electric-handle': 'h1', 'electric-offset': '0_1' } })
+      }
+      if (++polls <= 3) return Response.json([{ status: 503, headers: {}, error: 'overloaded' }])
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+    }
+    const transport = bolideTransport({ origin: 'http://app.test', fetch })
+    const started = Date.now()
+    const stop = transport.subscribe(
+      { url: '/api/data/shape/todos.all', shape: all, headers: () => ({}) },
+      { changes: () => {}, upToDate: () => {}, reset: () => {}, error: () => assert.fail('not failed') },
+    )
+    while (polls < 4 && Date.now() - started < 3000) await new Promise((r) => setTimeout(r, 5))
+    stop()
+    assert.equal(loads, 4)
+    // Backoffs of at least 50, 100 and 200 ms: no tight loop of load, live, 503.
+    assert.ok(Date.now() - started >= 340, `took ${Date.now() - started} ms`)
+  })
 })

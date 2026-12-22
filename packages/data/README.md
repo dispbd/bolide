@@ -114,7 +114,7 @@ export const placeOrderOnServer = onServer(placeOrder, {
 })
 ```
 
-On the server a mutator also gets `transaction`, the database transaction it runs in. `transaction.afterCommit(fn)` runs `fn` after the commit and never after a rollback (a failure there is logged; the mutation has already succeeded). `transaction.sql` runs SQL in it. Jobs go through the queue with `{ tx: transaction }`, so a mutation that is rejected leaves no job behind:
+On the server a mutator also gets `transaction`, the database transaction it runs in. `transaction.afterCommit(fn)` runs `fn` after the commit and never after a rollback (a failure there is logged; the mutation has already succeeded). Effects run in turn before the mutation answers, and a crash right after the commit loses them, so keep them fast and best-effort (a cache to clear, a notification); anything that must happen goes in a job. `transaction.sql` runs SQL in it. Jobs go through the queue with `{ tx: transaction }`, so a mutation that is rejected leaves no job behind:
 
 ```ts
 export const deleteCardOnServer = onServer(deleteCard, {

@@ -38,7 +38,7 @@ Mutators with `local: false` skip step 1's local run and change nothing until th
 
 ## Transports
 
-`bolideTransport()` loads each shape from the app's own `GET {prefix}/shape/:name` route with Electric's protocol, then waits for changes on all of them together in one `POST {prefix}/live` long-poll. A browser gives a site six HTTP/1.1 connections, so one long-poll per shape would leave none for mutations once a page syncs six shapes. It has no dependencies. The browser never talks to Electric directly, so the server's read rules always apply.
+`bolideTransport()` loads each shape from the app's own `GET {prefix}/shape/:name` route with Electric's protocol, then waits for changes on all of them together in one `POST {prefix}/live` long-poll. A browser gives a site six HTTP/1.1 connections, so one long-poll per shape would leave none for mutations once a page syncs six shapes. It has no dependencies. A transport belongs to one client: the long-poll uses that client's headers and prefix. The browser never talks to Electric directly, so the server's read rules always apply.
 
 `electricTransport()` (from `@bolide/client/electric`, with `@electric-sql/client` as a peer dependency) runs one Electric `ShapeStream` per shape instead. Use it only behind HTTP/2, where requests share a connection. In Node, Electric's client keeps a 60-second timer after the last stream stops, which delays the process's exit; run tests with `--test-force-exit`.
 

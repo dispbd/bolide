@@ -86,6 +86,11 @@ export function bolideTransport(options: BolideTransportOptions = {}): SyncTrans
             sub.live = false
             void load(sub)
           }
+        } else if (a.status >= 500) {
+          // A shape's source is down for now (Electric starting, say): load it again with backoff, like a failed load.
+          sub.live = false
+          sub.sink.offline?.()
+          void load(sub)
         } else fail(sub, new HttpStatus(a.status, a.error ?? ''))
       }
     } catch (e) {

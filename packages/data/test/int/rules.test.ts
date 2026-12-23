@@ -63,6 +63,10 @@ for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['sh
     test('joining and leaving a list shows and hides its todos; other changes cost nothing', async () => {
       await sql.unsafe(`insert into members values (1, 1, 'ann'), (2, 2, 'bob')`)
       await sql.unsafe(`insert into todos values (1, 1, 'ann list'), (2, 2, 'bob list')`)
+      // A first load starts at what the source has read so far. If ann's membership is still on its way from the
+      // WAL, it arrives after that offset and counts as a change to her rule: one more load (documented as
+      // harmless), which would fail the "no reload" check below on a slow runner.
+      await later()
       const ann = follower(() => sync, shared, 'ann')
       await ann.catchUp()
       assert.deepEqual(ann.titles(), ['ann list'])

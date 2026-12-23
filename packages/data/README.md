@@ -114,7 +114,7 @@ export const placeOrderOnServer = onServer(placeOrder, {
 })
 ```
 
-On the server a mutator also gets `transaction`, the database transaction it runs in. `transaction.afterCommit(fn)` runs `fn` after the commit and never after a rollback (a failure there is logged; the mutation has already succeeded). `transaction.sql` runs SQL in it. Jobs go through the queue with `{ tx: transaction }`, so a mutation that is rejected leaves no job behind:
+On the server a mutator also gets `transaction`, the database transaction it runs in. `transaction.afterCommit(fn)` runs `fn` after the commit and never after a rollback (a failure there is logged; the mutation has already succeeded). Effects run in turn before the mutation answers, and a crash right after the commit loses them, so keep them fast and best-effort (a cache to clear, a notification); anything that must happen goes in a job. `transaction.sql` runs SQL in it. Jobs go through the queue with `{ tx: transaction }`, so a mutation that is rejected leaves no job behind:
 
 ```ts
 export const deleteCardOnServer = onServer(deleteCard, {
@@ -151,7 +151,7 @@ export const sharedTodos = defineShape('todos.shared', todos, {
 })
 ```
 
-The server runs it as a subquery. When a `members` row that matches `{ userId }` is added, changed or deleted, the shape's clients load it again, so todos appear and vanish as the user joins and leaves lists; changes to other users' memberships cost them nothing. Each must-refetch logs `shape must refetch` at debug level with the shape, the user and why (`rule`, `expired`, `truncate`, `handle`), which the response also carries in a `bolide-refetch` header: a rule that reloads too often shows there. Queries can nest three deep, and the column types must match (TypeScript checks it). `replicationSync()` and `postgresSync()` follow such rules; `shapeline()` does too, and sends the rows that entered or left instead of a reload; `dataModule` refuses them at boot with `electric()`, which wouldn't notice the other table change. In the browser, a pending change to a row with such a rule is shown, and the server's answer decides.
+The server runs it as a subquery. When a `members` row that matches `{ userId }` is added, changed or deleted, the shape's clients load it again, so todos appear and vanish as the user joins and leaves lists (the rows on screen stay until the new load is in, then change at once); changes to other users' memberships cost them nothing. Each must-refetch logs `shape must refetch` at debug level with the shape, the user and why (`rule`, `expired`, `truncate`, `handle`), which the response also carries in a `bolide-refetch` header: a rule that reloads too often shows there. Queries can nest three deep, and the column types must match (TypeScript checks it). `replicationSync()` and `postgresSync()` follow such rules; `shapeline()` does too, and sends the rows that entered or left instead of a reload; `dataModule` refuses them at boot with `electric()`, which wouldn't notice the other table change. In the browser, a pending change to a row with such a rule is shown, and the server's answer decides.
 
 ### Params
 

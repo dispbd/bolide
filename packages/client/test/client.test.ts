@@ -180,6 +180,55 @@ describe('client', () => {
     assert.deepEqual(view.rows().map((r) => r.title), ['Mine'])
   })
 
+  test('a must-refetch during a reload drops the half-loaded rows and their txids', async () => {
+    const { client, view, sinks } = setup(() => Response.json({ txid: '20' }), 60_000)
+    const sink = sinks.get('todos.mine')!
+    const a = crypto.randomUUID()
+    sink.changes([{ type: 'insert', row: row(a, 'Old') }], [])
+    sink.upToDate()
+    await view.ready
+    const id = crypto.randomUUID()
+    const m = client.mutate(create, { id, title: 'Mine' })
+    await tick()
+    sink.reset()
+    sink.changes([{ type: 'insert', row: row(crypto.randomUUID(), 'Half') }], ['20'])
+    // The server gives up on that load and starts another: nothing of the first may show or confirm.
+    sink.reset()
+    await tick()
+    assert.deepEqual(view.rows().map((r) => r.title).sort(), ['Mine', 'Old'])
+    sink.changes([{ type: 'insert', row: row(a, 'New') }], [])
+    sink.snapshot!({ xmin: '19', xmax: '19', xip: [] })
+    await tick()
+    assert.equal(m.status, 'sent', 'txid 20 came only with the abandoned load')
+    assert.deepEqual(view.rows().map((r) => r.title).sort(), ['Mine', 'New'])
+    sink.changes([{ type: 'insert', row: row(id, 'Mine') }], ['20'])
+    await m.done
+    assert.deepEqual(view.rows().map((r) => r.title).sort(), ['Mine', 'New'])
+  })
+
+  test('an unsubscribe during a reload forgets it, so a new subscription starts clean', async () => {
+    const { client, sinks, stopped } = setup()
+    const other = defineShape('todos.all', todos)
+    const v = client.shape(other)
+    const off = v.subscribe(() => {})
+    sinks.get('todos.all')!.changes([{ type: 'insert', row: row(crypto.randomUUID(), 'Old') }], [])
+    sinks.get('todos.all')!.upToDate()
+    await v.ready
+    sinks.get('todos.all')!.reset()
+    sinks.get('todos.all')!.changes([{ type: 'insert', row: row(crypto.randomUUID(), 'Half') }], [])
+    off()
+    await tick()
+    assert.equal(stopped(), 1)
+    assert.deepEqual(v.rows(), [])
+    assert.equal(v.status, 'loading')
+    v.subscribe(() => {})
+    sinks.get('todos.all')!.changes([{ type: 'insert', row: row(crypto.randomUUID(), 'Fresh') }], [])
+    sinks.get('todos.all')!.upToDate()
+    await tick()
+    assert.deepEqual(v.rows().map((r) => r.title), ['Fresh'])
+    client.close()
+  })
+
   test('a txid that a loaded snapshot already shows confirms when the answer comes', async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => (release = r))

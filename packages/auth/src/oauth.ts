@@ -109,7 +109,14 @@ export interface OAuthModuleOptions<D extends Deps> {
 }
 
 const STATE_TTL = 10 * 60_000
-const localPath = (p: string | null | undefined) => (p && p.startsWith('/') && !p.startsWith('//') && !p.startsWith('/\\') ? p : undefined)
+/** A path on this site, or undefined. Parsed like a browser would (which drops tabs and newlines), so `/\t/evil.com` is refused. */
+const localPath = (p: string | null | undefined) => {
+  if (!p || !p.startsWith('/') || !URL.canParse(p, 'http://local.invalid')) return undefined
+  const u = new URL(p, 'http://local.invalid')
+  const path = u.pathname + u.search + u.hash
+  // Dot segments can leave a protocol-relative path behind: `/.//evil.com` becomes `//evil.com`.
+  return u.origin === 'http://local.invalid' && !path.startsWith('//') ? path : undefined
+}
 const b64url = (b: Buffer) => b.toString('base64url')
 
 /**
@@ -120,7 +127,7 @@ const b64url = (b: Buffer) => b.toString('base64url')
 export function oauthModule<D extends Deps = {}>(options: OAuthModuleOptions<D>): Module {
   const prefix = (options.prefix ?? '/auth').replace(/\/$/, '')
   if (!prefix.startsWith('/')) throw new BolideError(`oauthModule prefix must start with "/", got "${options.prefix}".`)
-  if (options.baseUrl !== undefined && new URL(options.baseUrl).origin !== options.baseUrl.replace(/\/$/, '')) throw new BolideError(`oauthModule baseUrl takes an origin like "https://app.example.com", got "${options.baseUrl}".`)
+  if (options.baseUrl !== undefined && (!URL.canParse(options.baseUrl) || new URL(options.baseUrl).origin !== options.baseUrl.replace(/\/$/, ''))) throw new BolideError(`oauthModule baseUrl takes an origin like "https://app.example.com", got "${options.baseUrl}".`)
   const failure = localPath(options.failureRedirect ?? '/')
   if (!failure) throw new BolideError('oauthModule failureRedirect must be a path on this site, like "/signin".')
   const checkProviders = (list: readonly OAuthProvider[]) => {

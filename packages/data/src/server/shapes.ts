@@ -144,6 +144,8 @@ function shapeProxy(options: ElectricOptions, deps: boolean, bearer?: string): S
         url.searchParams.set('where', where.sql)
         where.params.forEach((v, i) => url.searchParams.set(`params[${i + 1}]`, v))
       }
+      // The subquery inside `where` names its table without the schema; shapeline looks an unqualified table up in the
+      // shape table's schema first (docs/protocol.md, "Extension: deps"), and `deps` names it in full.
       if (deps && where.deps?.length) url.searchParams.set('deps', JSON.stringify(where.deps.map((d) => ({ table: name(d.table), where: d.where.sql, params: d.where.params }))))
       if (options.sourceId) url.searchParams.set('source_id', options.sourceId)
       if (options.secret) url.searchParams.set('secret', options.secret)

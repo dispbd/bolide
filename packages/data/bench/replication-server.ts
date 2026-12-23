@@ -48,4 +48,5 @@ const server = createServer(async (req, res) => {
 })
 // Clients reuse connections between long polls; Node's default 5 s would close them under them.
 server.keepAliveTimeout = 65_000
-server.listen(port, () => console.log(`replicationSync on :${port}`))
+// It runs the request's `where` as SQL, so it listens on loopback unless HOST says otherwise.
+server.listen(port, process.env.HOST ?? '127.0.0.1', () => console.log(`replicationSync on :${port}`))

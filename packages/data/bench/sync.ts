@@ -43,6 +43,7 @@ function liveClient(sync: SyncSource, owner: string, seen: Map<string, number>, 
       const res = await sync.fetchShape({ ...req, protocol, signal: abort.signal }).catch(() => undefined)
       if (!res || stop.aborted) break
       if (res.status === 409) {
+        stop.removeEventListener('abort', onStop)
         offset = '-1'
         handle = ''
         continue

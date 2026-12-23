@@ -156,7 +156,7 @@ export function dataModule(options: DataModuleOptions): Module {
         continue // the request will report it
       }
       if (deps.length && !options.sync?.subqueries)
-        throw new BolideError(`dataModule: shape "${sh.name}" reads ${deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync() or postgresSync().`)
+        throw new BolideError(`dataModule: shape "${sh.name}" reads ${deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync(), postgresSync() or shapeline().`)
       for (const d of deps) syncTables.add(d.table)
     }
   const prefix = (options.prefix ?? '/api/data').replace(/\/$/, '')
@@ -268,7 +268,7 @@ export function dataModule(options: DataModuleOptions): Module {
     if (where === false) throw new HttpError(userId === undefined ? 401 : 403, `shape "${sh.name}" is not readable here`)
     const compiled = whereSql(sh.table, where)
     if (compiled.deps?.length && !sync.subqueries)
-      throw new Error(`shape "${sh.name}" reads ${compiled.deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync() or postgresSync().`)
+      throw new Error(`shape "${sh.name}" reads ${compiled.deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync(), postgresSync() or shapeline().`)
     const res = await sync.fetchShape({ table: sh.table.name, columns: shapeColumns(sh), where: compiled, protocol: query, signal })
     // Each must-refetch makes the browser load the whole shape again: worth seeing when tuning rules.
     if (res.status === 409) log.debug('shape must refetch', { shape: sh.name, userId, reason: res.headers.get('bolide-refetch') ?? 'source' })

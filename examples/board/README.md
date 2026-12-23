@@ -54,3 +54,19 @@ The image applies migrations at start, keeps uploads in `/data/uploads` (a volum
 | `REPLICATION_SLOT` | One per running instance (see the [deployment guide](https://github.com/dispbd/bolide/blob/main/docs/guide/deployment.md)) |
 
 Jobs are kept in Postgres (`postgresQueue`), so the digest runs once a day however many instances there are.
+
+## On shapeline
+
+[shapeline](https://github.com/dispbd/shapeline) is a separate Rust sync service that speaks the same shape
+protocol and follows rules that read other tables, which every board shape does (`members`). To serve the board's
+shapes from it instead of the app's own replication, start shapeline on the same database and set `SHAPELINE_URL` (and `SHAPELINE_SECRET` when it runs with `SECRET`):
+
+```bash
+# Postgres with wal_level=logical (docker-compose.yml starts one)
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/board cargo run --release   # in a shapeline checkout
+SHAPELINE_URL=http://localhost:3100 npm run dev
+```
+
+`test/shapeline.test.ts` is a demo of it: two people with the real browser client share a board, see each other's
+changes live, and lose the board when they are removed. It runs the same story on `replicationSync` for
+comparison, with `DATABASE_URL`, `SHAPELINE_URL` and `DEMO_LOG=1` for a table of timings.

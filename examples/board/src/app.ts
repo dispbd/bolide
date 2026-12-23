@@ -26,6 +26,8 @@ export interface BoardOptions {
   url?: string
   /** The replication slot; each running instance needs its own. Default `bolide_<database>`. */
   slot?: string
+  /** Where shapes come from, instead of picking `replicationSync` or `postgresSync` at boot (e.g. `shapeline()`). */
+  sync?: SyncSource
   /** Where mail goes. Default: the log. */
   mail?: MailTransport
   mailFrom?: string
@@ -58,7 +60,7 @@ export function buildApp(o: BoardOptions, options: Partial<AppOptions> = {}) {
         tables,
         mutators: [...mutators.filter((m) => !replaced.has(m)), ...serverMutators],
         shapes,
-        sync: pickSync(o.sql, o.url, o.slot),
+        sync: o.sync ?? pickSync(o.sql, o.url, o.slot),
         userId: UserId,
       }),
     ],

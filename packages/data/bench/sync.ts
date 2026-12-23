@@ -1,10 +1,11 @@
 // Compares the Postgres-only sync sources: how fast a change reaches a live client, how many clients one
 // change fans out to, and what each source costs writers. Run: `npm run bench:sync` (needs DATABASE_URL with
-// wal_level=logical). With ELECTRIC_URL (a running Electric on the same database, `npm run db:up`), Electric too.
+// wal_level=logical). With ELECTRIC_URL (a running Electric on the same database, `npm run db:up`), Electric too;
+// with SHAPELINE_URL (a running shapeline, github.com/dispbd/shapeline; SHAPELINE_SECRET for its SECRET), shapeline. SOURCES picks some: `SOURCES=shapeline,electric`.
 import { performance } from 'node:perf_hooks'
 import postgres from 'postgres'
 import { defineShape, defineTable, t } from '../src/index.ts'
-import { electric, postgresSync, replicationSync, schemaSql, shapeColumns, whereSql, type SyncSource } from '../src/server/index.ts'
+import { electric, postgresSync, replicationSync, schemaSql, shapeColumns, shapeline, whereSql, type SyncSource } from '../src/server/index.ts'
 
 const url = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:54321/bolide'
 const N = Number(process.env.N ?? 200)
@@ -35,9 +36,14 @@ function liveClient(sync: SyncSource, owner: string, seen: Map<string, number>, 
     while (!stop.aborted) {
       const live = offset !== '-1'
       const protocol = new URLSearchParams({ offset, ...(handle ? { handle } : {}), ...(live ? { live: 'true' } : {}) })
-      const res = await sync.fetchShape({ ...req, protocol, signal: stop }).catch(() => undefined)
+      // One signal per request: thousands of requests on the shared one would pile up listeners on it.
+      const abort = new AbortController()
+      const onStop = () => abort.abort()
+      stop.addEventListener('abort', onStop)
+      const res = await sync.fetchShape({ ...req, protocol, signal: abort.signal }).catch(() => undefined)
       if (!res || stop.aborted) break
       if (res.status === 409) {
+        stop.removeEventListener('abort', onStop)
         offset = '-1'
         handle = ''
         continue
@@ -46,6 +52,7 @@ function liveClient(sync: SyncSource, owner: string, seen: Map<string, number>, 
       offset = res.headers.get('electric-offset')!
       const now = performance.now()
       const messages = (await res.json().catch(() => undefined)) as { value?: { title: string } }[] | undefined
+      stop.removeEventListener('abort', onStop)
       if (!messages) break // aborted while reading
       for (const m of messages) if (m.value && !seen.has(m.value.title)) seen.set(m.value.title, now)
       ready()
@@ -141,11 +148,12 @@ async function baseline() {
 }
 
 const slot = `bolide_bench_${process.pid}`
-const results = [
-  await run('postgresSync', (sql) => postgresSync(sql)),
-  await run('replicationSync', (sql) => replicationSync(sql, { url, slot, publication: slot })),
-  ...(process.env.ELECTRIC_URL ? [await run('electric', (_sql, schema) => electric({ url: process.env.ELECTRIC_URL!, schema }))] : []),
-]
+const wanted = (name: string) => !process.env.SOURCES || process.env.SOURCES.split(',').includes(name)
+const results = []
+if (wanted('postgresSync')) results.push(await run('postgresSync', (sql) => postgresSync(sql)))
+if (wanted('replicationSync')) results.push(await run('replicationSync', (sql) => replicationSync(sql, { url, slot, publication: slot })))
+if (process.env.ELECTRIC_URL && wanted('electric')) results.push(await run('electric', (_sql, schema) => electric({ url: process.env.ELECTRIC_URL!, schema })))
+if (process.env.SHAPELINE_URL && wanted('shapeline')) results.push(await run('shapeline', (_sql, schema) => shapeline({ url: process.env.SHAPELINE_URL!, schema, secret: process.env.SHAPELINE_SECRET })))
 await admin.unsafe(`select pg_drop_replication_slot($1) from pg_replication_slots where slot_name = $1`, [slot])
 await admin.unsafe(`drop publication if exists ${slot}`)
 const none = await baseline()

@@ -1,5 +1,5 @@
 import type { App } from '@bolide/core'
-import { migrate, readMigrations } from '@bolide/data/server'
+import { migrate, readMigrations, shapeline } from '@bolide/data/server'
 import { consoleTransport, mailpitTransport } from '@bolide/mail'
 import { postgresQueue } from '@bolide/queue'
 import { diskStorage } from '@bolide/storage'
@@ -15,6 +15,8 @@ import { buildApp } from './app.ts'
  * - MAILPIT_URL: Mailpit (docker-compose.yml), or swap `mailpitTransport` for your provider's (`resendTransport`,
  *   `postmarkTransport`, `sendgridTransport`). Without it, mail is logged.
  * - APP_URL: the public address, for links in mail. MAIL_FROM: the sender.
+ * - SHAPELINE_URL: serve shapes from a running shapeline (github.com/dispbd/shapeline) instead of the app's own
+ *   replication; SHAPELINE_SECRET is its `SECRET`.
  */
 export default async function createServer(): Promise<App> {
   const url = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/board'
@@ -28,6 +30,7 @@ export default async function createServer(): Promise<App> {
     sql,
     url,
     slot: process.env.REPLICATION_SLOT || undefined,
+    sync: process.env.SHAPELINE_URL ? shapeline({ url: process.env.SHAPELINE_URL, secret: process.env.SHAPELINE_SECRET || undefined }) : undefined,
     storage: diskStorage(process.env.UPLOAD_DIR || '.uploads'),
     // Jobs live in Postgres, so a restart doesn't lose them and every instance shares them.
     queue: postgresQueue(sql),

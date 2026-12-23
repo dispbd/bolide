@@ -156,7 +156,7 @@ export function dataModule(options: DataModuleOptions): Module {
         continue // the request will report it
       }
       if (deps.length && !options.sync?.subqueries)
-        throw new BolideError(`dataModule: shape "${sh.name}" reads ${deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync() or postgresSync().`)
+        throw new BolideError(`dataModule: shape "${sh.name}" reads ${deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync(), postgresSync() or shapeline().`)
       for (const d of deps) syncTables.add(d.table)
     }
   const prefix = (options.prefix ?? '/api/data').replace(/\/$/, '')
@@ -268,7 +268,7 @@ export function dataModule(options: DataModuleOptions): Module {
     if (where === false) throw new HttpError(userId === undefined ? 401 : 403, `shape "${sh.name}" is not readable here`)
     const compiled = whereSql(sh.table, where)
     if (compiled.deps?.length && !sync.subqueries)
-      throw new Error(`shape "${sh.name}" reads ${compiled.deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync() or postgresSync().`)
+      throw new Error(`shape "${sh.name}" reads ${compiled.deps[0]!.table} through query(), which this sync source doesn't follow. Use replicationSync(), postgresSync() or shapeline().`)
     const res = await sync.fetchShape({ table: sh.table.name, columns: shapeColumns(sh), where: compiled, protocol: query, signal })
     // Each must-refetch makes the browser load the whole shape again: worth seeing when tuning rules.
     if (res.status === 409) log.debug('shape must refetch', { shape: sh.name, userId, reason: res.headers.get('bolide-refetch') ?? 'source' })
@@ -301,7 +301,11 @@ export function dataModule(options: DataModuleOptions): Module {
         const answers = await Promise.all(
           body.shapes.map(async ({ name, query }): Promise<LiveAnswer | undefined> => {
             try {
-              const res = await serveShape(name, new URLSearchParams(query), first.signal, userId, log, sync!)
+              const q = new URLSearchParams(query)
+              // The answers are read here as JSON, so a shape can't ask for an event stream through this route.
+              q.delete('live_sse')
+              q.delete('experimental_live_sse')
+              const res = await serveShape(name, q, first.signal, userId, log, sync!)
               const messages = res.ok || res.status === 409 ? ((await res.json()) as unknown[]) : undefined
               // The first shape with news ends the wait for all; one that is merely still up to date doesn't.
               if (res.status !== 200 || (messages && messages.some((m) => !isUpToDate(m)))) stop()

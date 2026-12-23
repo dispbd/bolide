@@ -1,4 +1,4 @@
-# ADR 0002: Three sync sources, and which to use
+# ADR 0002: The sync sources, and which to use
 
 Status: accepted (phase 4). Date: 2026-11-16.
 
@@ -38,3 +38,23 @@ Shapes reach the browser through the app's own route (`GET /api/data/shape/:name
 - `replicationSync` keeps changes in memory (10 minutes by default). Clients that were away longer, and every client after a lost slot, load their shapes again.
 - A change to a row that a `query()` rule reads makes every client of the affected shapes load them again. That's simple and correct, but a user who joins many lists in a row reloads each time. If it matters, a later version can send only the rows that entered or left.
 - Rules run in Postgres for every batch of changes, so they mean exactly what the first load meant. The cost is one query per distinct shape and batch.
+
+## Update (2026-12-22): shapeline
+
+A fourth source, `shapeline({ url, secret })`, proxies [shapeline](https://github.com/dispbd/shapeline), a separate sync service in Rust that reads the WAL with one slot for every app instance and speaks the same protocol. Unlike Electric it follows rules that read other tables: the app sends it the condition of each table a rule reads (`deps`), and a change to one of those rows makes it send the rows that entered or left the shape, with the transaction's txids, instead of a reload.
+
+The same `npm run bench:sync` on the same kind of machine (Postgres 16, the app and shapeline on one 4-core host; the bench now gives each request its own abort signal, which raised every source's numbers a little):
+
+| Source | Commit → client (p50 / p95) | Commit → all 10 clients of a shape (p50 / p95) | Inserts/s, 1 client | Inserts/s, 100 clients |
+|---|---|---|---|---|
+| postgresSync | 0.4 ms / 0.8 ms | 12.3 ms / 18.4 ms | 3761 | 1788 |
+| replicationSync | 0.6 ms / 1.3 ms | 2.6 ms / 4.6 ms | 8044 | 1772 |
+| shapeline | 0.3 ms / 0.5 ms | 2.8 ms / 5.3 ms | 12838 | 797 |
+| (no sync) | | | 13609 | |
+
+- Latency is the same as `replicationSync`, and with one client writers barely notice it: it runs in its own process.
+- With 100 clients on this one box writers get less than with `replicationSync`: every change leaves shapeline as its own HTTP response, goes through the app's proxy, and both compete with Postgres and the writers for the same four cores. shapeline's own benchmark, with clients on a separate load generator, is where its scale shows (thousands of clients per instance).
+- The board demo (`examples/board/test/shapeline.test.ts`) runs the same story on shapeline and `replicationSync`: changes reach the other person in 10-20 ms on both, and joining or leaving a board moves its rows in or out in about 15 ms.
+
+So: **`shapeline()` when several app instances should share one replication slot**, or many clients must follow rules that read other tables without reloading. `replicationSync` stays the default: no extra service.
+

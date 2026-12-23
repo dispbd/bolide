@@ -2,7 +2,7 @@ import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import postgres from 'postgres'
 import { defineShape, defineTable, query, t } from '../../src/index.ts'
-import { postgresSync, replicationSync, schemaSql, type SyncSource } from '../../src/server/index.ts'
+import { postgresSync, replicationSync, schemaSql, shapeline, type SyncSource } from '../../src/server/index.ts'
 import { follower, type Follower } from './follow.ts'
 
 // A rule that reads another table: "todos of the lists I'm a member of", on both Postgres sources.
@@ -14,7 +14,9 @@ const members = defineTable('members', { id: t.integer().primaryKey(), listId: t
 const todos = defineTable('todos', { id: t.integer().primaryKey(), listId: t.integer(), title: t.text() })
 const shared = defineShape('todos.shared', todos, { where: ({ userId }) => (userId ? { listId: { in: query(members, 'listId', { userId }) } } : false) })
 
-for (const source of ['postgresSync', 'replicationSync'] as const)
+// shapeline only when SHAPELINE_URL points at a running one (github.com/dispbd/shapeline).
+const shapelineUrl = process.env.SHAPELINE_URL
+for (const source of ['postgresSync', 'replicationSync', ...(shapelineUrl ? ['shapeline' as const] : [])] as const)
   describe(`rules across tables (${source})`, () => {
     const schema = `bolide_rules_${source.toLowerCase()}_${process.pid}`
     const slot = `bolide_rules_${process.pid}`
@@ -23,7 +25,12 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
     before(async () => {
       await admin.unsafe(`create schema ${schema}`)
       await sql.unsafe(schemaSql([members, todos]))
-      sync = source === 'postgresSync' ? postgresSync(sql, { longPoll: 300 }) : replicationSync(sql, { url, slot, publication: slot, longPoll: 300 })
+      sync =
+        source === 'postgresSync'
+          ? postgresSync(sql, { longPoll: 300 })
+          : source === 'shapeline'
+            ? shapeline({ url: shapelineUrl!, schema, secret: process.env.SHAPELINE_SECRET })
+            : replicationSync(sql, { url, slot, publication: slot, longPoll: 300 })
       await sync.start?.(['todos', 'members'])
     })
     after(async () => {
@@ -48,6 +55,8 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
       }
       throw new Error('never caught up')
     }
+    // shapeline sends the rows a membership change moves in or out; the others make the client load again.
+    const reloads = source !== 'shapeline'
     /** Lets the change log (or the WAL) catch up with what was just committed. */
     const later = () => new Promise((r) => setTimeout(r, 150))
 
@@ -70,17 +79,17 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
 
       await sql.unsafe(`insert into members values (4, 2, 'ann')`)
       await later()
-      assert.equal(await sync_(ann), true, 'joined: load again')
+      assert.equal(await sync_(ann), reloads, 'joined: load again, or get the rows')
       assert.deepEqual(ann.titles(), ['ann list', 'ann list 2', 'bob list', 'bob list 2'])
 
       await sql.unsafe(`delete from members where id = 1`)
       await later()
-      assert.equal(await sync_(ann), true, 'left: load again')
+      assert.equal(await sync_(ann), reloads, 'left: load again, or lose the rows')
       assert.deepEqual(ann.titles(), ['bob list', 'bob list 2'])
 
       await sql.unsafe(`update members set user_id = 'cat' where id = 4`)
       await later()
-      assert.equal(await sync_(ann), true, 'membership given away')
+      assert.equal(await sync_(ann), reloads, 'membership given away')
       assert.deepEqual(ann.titles(), [])
     })
 
@@ -91,9 +100,12 @@ for (const source of ['postgresSync', 'replicationSync'] as const)
       setTimeout(() => void sql.unsafe(`insert into members values (10, 1, 'bob')`).then(), 50)
       // A live request may answer "still up to date" early (a wake-up meant for an earlier change); ask again.
       let answer = await bob.poll(true)
-      while (answer === 'up-to-date' && Date.now() - t0 < 600) answer = await bob.poll(true)
-      assert.equal(answer, 'must-refetch')
-      assert.equal(bob.reasons.at(-1), 'rule', 'the response says why')
+      const joined = () => bob.titles().includes('ann list')
+      while (answer === 'up-to-date' && !joined() && Date.now() - t0 < 600) answer = await bob.poll(true)
+      if (reloads) {
+        assert.equal(answer, 'must-refetch')
+        assert.equal(bob.reasons.at(-1), 'rule', 'the response says why')
+      } else assert.deepEqual(bob.titles(), ['ann list', 'ann list 2', 'bob list', 'bob list 2'], 'the rows of the list bob joined')
       assert.ok(Date.now() - t0 < 600, 'woken by the change, not the timeout')
     })
   })

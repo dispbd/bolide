@@ -24,6 +24,7 @@ import {
   electric,
   postgresSync,
   replicationSync,
+  shapeline,
   schemaSql,
 } from "@bolide/data/server";
 import { createClient, memoryStorage, MutationRejected, type ClientStorage } from "../../src/index.ts";
@@ -97,8 +98,9 @@ const UserId = defineService({
 
 // The same loop on each source; Electric only when ELECTRIC_URL points at a running one (`npm run db:up`).
 const electricUrl = process.env.ELECTRIC_URL;
+const shapelineUrl = process.env.SHAPELINE_URL;
 for (const transport of ["electricTransport", "bolideTransport"] as const)
-for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : [])] as const) {
+for (const source of ["postgresSync", "replicationSync", ...(electricUrl ? ["electric" as const] : []), ...(shapelineUrl ? ["shapeline" as const] : [])] as const) {
 describe(`end to end on Postgres (${source}, ${transport})`, () => {
   const schema = `bolide_e2e_${source.toLowerCase()}_${transport.slice(0, 3)}_${process.pid}`;
   const slot = `bolide_e2e_${transport.slice(0, 3)}_${process.pid}`;
@@ -128,6 +130,8 @@ describe(`end to end on Postgres (${source}, ${transport})`, () => {
               ? postgresSync(sql, { longPoll: 2000 })
               : source === "electric"
                 ? electric({ url: electricUrl!, schema })
+                : source === "shapeline"
+                  ? shapeline({ url: shapelineUrl!, schema, secret: process.env.SHAPELINE_SECRET })
                 : replicationSync(sql, { url, slot, publication: slot, longPoll: 2000 }),
           userId: UserId,
         }),
